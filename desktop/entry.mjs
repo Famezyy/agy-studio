@@ -10,6 +10,7 @@ import { isRemoteCascadeId } from '../studio/shared/context-limit.mjs';
 import { DEFAULT_STUDIO_PREFS } from '../studio/shared/prefs-schema.mjs';
 import { buildPickerShadowCss, createCapsulePickerRuntime, shortenEffortBadge, shortenModelName } from './modules/capsule-picker.mjs';
 import { createFooterUnifiedRuntime } from './modules/footer-unified.mjs';
+import { createProjectUsageRuntime } from './modules/project-usage.mjs';
 import { createOverviewUsageRuntime } from './modules/overview-usage.mjs';
 import { createOpusGatePillRuntime } from './modules/opus-gate-pill.mjs';
 import { createAutoCompactRuntime } from './modules/auto-compact.mjs';
@@ -138,6 +139,7 @@ function registerFeatures(rt, desktop, setCodexJobsNotifier, setAutomationNotifi
   kernel.register({ id: 'appearance', ...appearance });
   kernel.register({ id: 'footer-unified', ...footer });
   kernel.register({ id: 'overview-usage', ...usage });
+  kernel.register({ id: 'project-usage', ...createProjectUsageRuntime({ motionThemes, studioPrefs }) });
   kernel.register({ id: 'studio-settings', ...studioSettings });
   kernel.register({ id: 'new-chat-defaults', ...newChatDefaults });
   const offPrefsSync = studioPrefs.subscribe((_, reason) => {

@@ -1,419 +1,336 @@
-import { h } from '../../core/dom.mjs';
-import { computeProjectMapLayout } from './hub-map-layout.mjs';
-import {
-  buildReduxChronologicalMap, mergeDaemonMapOverlay, renderProjectKanbanBoard, renderProjectMapAccessibleList, renderProjectMapSvg,
-} from './hub-map-render.mjs';
+import { h, iconFolder16, iconRecentPin, setAttr, setChildren, setLeafText, strokeSvg } from '../../core/dom.mjs';
+import { desktopRpc } from '../../../studio/shared/rpc-client.mjs';
+import { createProjectModelMenu } from './model-menu.mjs';
+import { isManualChat, isReadOnlyProject, isRemoteProjectId } from './projection.mjs';
+import { shortAge } from './hub-decision-strip.mjs';
 
 const button = (label, onClick, attrs = {}) => h('button', { type: 'button', onClick, ...attrs }, label);
-const rowStyle = { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '8px' };
-const conversations = map => map.nodes.filter(node => node.kind === 'conversation');
-const machineName = (key, L) => key === 'local' ? L('本机', 'Local') : key.replace(/^rc~/, '');
-const isLocal = project => project && !project.readOnly && !project.isRemote && !project.isRemoteHost &&
-  !project.remoteHostId && !/^rc~/i.test(project.id) && (!project.machineKey || project.machineKey === 'local');
-
-function readInput(room) {
-  const parents = new Map(room.base.edges.filter(e => e.kind === 'parentOf').map(e => [e.to, room.byId.get(e.from).meta.cid]));
-  return {
-    dirPath: room.dirPath,
-    conversations: conversations(room.base).filter(n => n.machineKey === 'local').map(n => ({
-      cid: n.meta.cid, title: n.label, ts: n.ts, statusKind: n.status,
-      parentConversationId: parents.get(n.id),
-    })),
-  };
+function status(chat) {
+  const kind = chat.statusKind || chat.status;
+  if (chat.waiting || chat.waitingSteps?.length || ['waiting', 'pending'].includes(kind)) return 'waiting';
+  if (chat.running || kind === 'running') return 'running';
+  return chat.unread || kind === 'unread' ? 'unread' : 'idle';
 }
+const cid = chat => chat.cid || chat.id;
+const GUIDELINES_TTL = 15000;
 
-function synthesisInput(room, L) {
-  const { map, project, config } = room;
-  const evidence = new Map();
-  const worktrees = [];
-  let gitHead;
-  for (const node of map.nodes) {
-    if (node.kind === 'worktree') {
-      if (node.meta.isMain) gitHead = node.meta.head;
-      if (map.coverage.hasWorktrees) worktrees.push({ id: node.id, head: node.meta.head });
-    }
-    if (node.kind !== 'conversation') continue;
-    const isRemote = node.machineKey !== 'local';
-    if (isRemote && config.privacyPolicy?.allowRemote !== true) continue;
-    evidence.set(node.id, {
-      id: node.meta.cid, title: node.label, updatedAt: node.ts, statusKind: node.status, isRemote,
-      artifactTitles: [], artifactDigests: [],
-    });
-  }
-  for (const edge of map.edges) {
-    const chat = evidence.get(edge.from), target = room.byId.get(edge.to);
-    if (!chat) continue;
-    if (edge.kind === 'boundTo') chat.branch = target.meta.branch;
-    if (edge.kind === 'artifactRef') {
-      chat.artifactTitles.push(target.label);
-      chat.artifactDigests.push(target.evidenceId + ':' + target.ts);
-    }
-  }
-  return {
-    projectId: room.id, dirPath: room.dirPath, membershipRev: project.membershipRev ?? project.rev,
-    classificationRev: project.classificationRev, locale: L('zh-CN', 'en'),
-    provider: config.provider, baseUrl: config.baseUrl || undefined, model: config.model, privacyPolicy: config.privacyPolicy,
-    evidence: [...evidence.values()], gitHead, worktrees, hasWorktrees: map.coverage.hasWorktrees,
-  };
-}
-
-function engineSettings(config, L, save) {
-  const provider = h('select', { 'aria-label': L('简报引擎', 'Brief engine'), value: config.provider },
-    h('option', { value: 'disabled' }, L('关闭', 'Off')),
-    h('option', { value: 'openai-compatible' }, L('本地 DeepSeek 1214', 'Local DeepSeek 1214')),
-    h('option', { value: 'gemini' }, 'Gemini Flash'));
-  const local = config.provider === 'openai-compatible';
-  const baseUrl = h('input', { name: 'baseUrl', type: 'url', value: (local && config.baseUrl) || 'http://127.0.0.1:8000/v1' });
-  const model = h('input', { name: 'model', value: (local && config.model) || 'deepseek-1214' });
-  const fields = h('div', null, h('label', null, 'Base URL ', baseUrl), h('label', null, L('模型 ', 'Model '), model));
-  const key = h('input', { type: 'password', autocomplete: 'off' });
-  const gemini = h('label', null, L('API 密钥（仅本次会话）', 'API key (session only)'), key);
-  function change() {
-    fields.hidden = provider.value !== 'openai-compatible';
-    gemini.hidden = provider.value !== 'gemini';
-  }
-  provider.addEventListener('change', change);
-  change();
-  const error = h('span', { role: 'alert' });
-  const submit = button(L('保存', 'Save'), async () => {
-    const next = { provider: provider.value };
-    if (!fields.hidden) Object.assign(next, { baseUrl: baseUrl.value.trim(), model: model.value.trim() });
-    if (!gemini.hidden) next.model = 'gemini-3.8-flash';
-    submit.disabled = true;
-    try {
-      await save(next, gemini.hidden ? '' : key.value.trim());
-      key.value = '';
-    } catch {
-      error.textContent = L('配置保存失败', 'Could not save settings');
-    } finally {
-      submit.disabled = false;
-    }
-  });
-  return h('div', { className: 'ag-hub-engine-settings', style: rowStyle }, provider, fields, gemini, submit, error);
-}
-
-function briefBar(room, L, refresh, save) {
-  const { config, result, busy, failed } = room;
-  const bar = h('section', { className: 'ag-hub-brief-bar', 'aria-live': 'polite', style: rowStyle });
-  const brief = result?.brief;
-  const stale = Boolean(result?.stale);
-  bar.dataset.stale = String(stale);
-  if (config.provider === 'disabled') {
-    bar.append(h('span', null, L('AI 简报未开启', 'AI brief is off')));
-  } else {
-    if (brief) {
-      const time = new Date(brief.generatedAt);
-      const stamp = time.toTimeString().slice(0, 5);
-      const count = brief.basedOnCount;
-      bar.append(h('div', { className: 'ag-hub-brief-content', style: { opacity: stale ? 0.55 : 1, flex: '1 1 280px' } },
-        h('strong', null, brief.summary),
-        brief.currentFocus && h('div', null, brief.currentFocus),
-        brief.blocker && h('div', null, L('阻塞 · ', 'Blocker · '), brief.blocker),
-        brief.nextAction && h('div', null, L('下一步 · ', 'Next · '), brief.nextAction),
-        h('small', null, L('生成于 ' + stamp + ' · 基于 ' + count + ' 条对话',
-          'Generated at ' + stamp + ' · Based on ' + count + ' conversations'))));
-    }
-    if (failed) {
-      bar.append(h('span', { role: 'alert' }, config.provider === 'openai-compatible'
-        ? L('本地模型不可达，已停留在确定性视图', 'Local model unavailable. Showing deterministic data.')
-        : L('简报生成失败，请检查 Gemini 配置', 'Brief failed. Check Gemini settings.')));
-    }
-    const label = stale && brief ? L('已过期 · 刷新', 'Stale · Refresh') : brief ? L('刷新', 'Refresh') : L('生成简报', 'Generate brief');
-    bar.append(button(busy && !room.request.cacheOnly ? L('生成中…', 'Generating…') : label, refresh, { disabled: busy }));
-  }
-  const configure = button(L('配置引擎', 'Configure engine'), () => {
-    if (room.settings) {
-      room.settings.remove();
-      room.settings = null;
-    } else {
-      room.settings = engineSettings(config, L, save);
-      bar.append(room.settings);
-    }
-    configure.setAttribute('aria-expanded', String(Boolean(room.settings)));
-  }, { 'aria-expanded': Boolean(room.settings) });
-  bar.append(configure);
-  if (room.settings) bar.append(room.settings);
-  return bar;
-}
-
-function projectDecisions(room) {
-  const { project, decisions, id, byId, local } = room;
-  // A scoped Hub result carries the coverage and overflow metadata of the shared strip.
-  if (!Array.isArray(decisions)) return decisions;
-  const projectIds = new Set([id, local?.id, ...(project.chats || []).map(c => c.projectId)].filter(Boolean));
-  return decisions.filter(item => {
-    if (item.logicalId) return item.logicalId === id;
-    if (item.cid || item.rootCid) return [item.cid, item.rootCid].some(cid => cid && byId.has('conversation:' + cid));
-    if (item.projectId) return projectIds.has(item.projectId);
-    if (item.worktreePath) return byId.has('worktree:' + item.worktreePath);
-    return true;
-  });
-}
-
-function applyTopics(map, tracks) {
-  const topics = new Map();
-  for (const track of tracks || []) {
-    for (const cid of track.conversationIds) if (!topics.has(cid)) topics.set(cid, track.label);
-  }
-  return { ...map, nodes: map.nodes.map(node => {
-    const topic = topics.get(node.meta.cid);
-    return topic ? { ...node, meta: { ...node.meta, topic } } : node;
-  }) };
-}
-
-function details(room, layout, L, close, select, onOpenChat, onStartNewChat) {
-  const { byId, map, selected, local } = room;
-  const node = byId.get(selected);
-  const { cid } = node.meta;
-  const panel = h('aside', {
-    className: 'ag-hub-drawer', 'aria-label': L('证据详情', 'Evidence details'),
-  }, button('×', close, { 'aria-label': L('关闭', 'Close') }),
-  h('h3', null, node.label), h('div', null, node.status, ' · ', machineName(node.machineKey, L)),
-  node.ts ? h('time', { datetime: new Date(node.ts).toISOString() }, new Date(node.ts).toLocaleString()) : null,
-  h('div', null, h('code', null, node.source + ' · ' + node.evidenceId)));
-  const children = new Map();
-  const heads = new Set();
-  function showTree(tree) {
-    heads.add(tree.meta.head);
-    panel.append(h('div', null, tree.meta.branch || tree.label, ' · ', tree.meta.path));
-  }
-  if (node.kind === 'worktree') showTree(node);
-  if (node.kind === 'commit') panel.append(h('div', null, node.meta.tags?.join(' · ')));
-  for (const edge of map.edges) {
-    if (edge.kind === 'parentOf') {
-      if (!children.has(edge.from)) children.set(edge.from, []);
-      children.get(edge.from).push(byId.get(edge.to));
-    }
-    if (edge.from !== selected && edge.to !== selected) continue;
-    const from = byId.get(edge.from), to = byId.get(edge.to);
-    if (edge.kind === 'boundTo' && edge.from === selected) showTree(to);
-    if (edge.kind === 'artifactRef') panel.append(h('div', null, to.label, ' · brain/', from.meta.cid, '/', to.meta.filename));
-    const other = edge.from === selected ? to : from;
-    const relation = h('div', null, h('small', null, edge.kind, ' · ', edge.source, ' · ', edge.evidenceId));
-    if (edge.kind !== 'parentOf') relation.append(button(other.label, () => select(other.id)));
-    panel.append(relation);
-  }
-  for (const commit of map.nodes) {
-    if (commit.kind === 'commit' && commit.meta.sha && heads.has(commit.meta.sha)) {
-      panel.append(button('HEAD · ' + commit.meta.sha.slice(0, 10) + ' · ' + commit.label, () => select(commit.id)));
-    }
-  }
-  const agents = [...(children.get(selected) || [])];
-  for (const child of agents) agents.push(...(children.get(child.id) || []));
-  const members = layout.lanes.flatMap(lane => [...(lane.overflow?.hiddenNodes || []), ...lane.nodes])
-    .find(item => item.id === selected)?.meta.memberIds;
-  if (members) {
-    const descendants = new Set(agents.map(child => child.id));
-    const peers = members.filter(id => id !== selected && !descendants.has(id));
-    if (peers.length) panel.append(h('h4', null, L('同一工作树', 'Same worktree')),
-      h('ul', null, peers.map(id => h('li', null, button(byId.get(id).label, () => select(id))))));
-  }
-  if (agents.length) {
-    panel.append(h('h4', null, L('子代理', 'Subagents'), ' +', agents.length),
-      h('ul', null, agents.map(child => h('li', { 'data-status': child.status },
-        button(child.label, () => select(child.id)),
-        child.status === 'waiting' ? h('strong', { style: { color: '#db921d' } }, L(' 待处理', ' Waiting')) : ' · ' + child.status,
-        child.meta.waitingSteps?.map(step => h('div', null, step.toolName || step.action))))));
-  }
-  if (cid) {
-    panel.append(button(L('打开对话', 'Open chat'), () => onOpenChat?.(cid)));
-    if (local && node.machineKey === 'local') panel.append(button(L('基于此续开新对话', 'Continue in new chat'),
-      () => onStartNewChat?.(local, cid)));
-  }
-  return panel;
+function instructionsPreview(text) {
+  return text.replace(/<!--[\s\S]*?(?:-->|$)/g, ' ')
+    .replace(/\*\*|__|`/g, '')
+    .split(/\r?\n/).map(line => line.trim())
+    .filter(line => line && !/^#{1,6}(?:\s|$)/.test(line))
+    .slice(0, 3).join(' ').slice(0, 320);
 }
 
 export function createProjectRoomView({
-  L = zh => zh, formatAge, callMapRead, callMapSynthesize, renderDecisionStrip,
-  onBack, onOpenChat, onStartNewChat, onDecisionAction, onSaveSynthesisPrefs,
-}) {
+  L = zh => zh, formatAge = sec => shortAge(sec, L), onBack, onSwitchProject, onOpenChat, onStartNewChat,
+  onOpenDir, onOpenGuidelines, onOpenProjectMenu, onMutateChat, onRowsChanged, defaultModel, modelApi, formatShortHomePath,
+} = {}) {
+  const drafts = new Map();
   let current;
-  let sessionKey = '';
 
-  function draw(room) {
-    const { project, local, map, root } = room;
-    const tracks = room.result?.tracks;
-    if ((room.laneBy === 'topic' && !tracks?.length) || (room.laneBy === 'worktree' && !map.coverage.hasWorktrees)) {
-      room.laneBy = 'machine';
-    }
-    const displayMap = room.laneBy === 'topic' ? applyTopics(map, tracks) : map;
-    const layout = computeProjectMapLayout(displayMap, { zoom: room.zoom, laneBy: room.laneBy });
-    const machines = new Map();
-    if (local) machines.set('local', L('本机', 'Local'));
-    for (const machine of project.machines || []) {
-      const key = typeof machine === 'string' ? machine : machine.machineKey || machine.id;
-      if (key) machines.set(key, key === 'local' ? L('本机', 'Local') : machine.label || machineName(key, L));
-    }
-    for (const node of map.nodes) {
-      if (!machines.has(node.machineKey)) machines.set(node.machineKey, machineName(node.machineKey, L));
-    }
-    for (const lane of layout.lanes) {
-      lane.label = room.laneBy === 'machine' ? machines.get(lane.id) : room.byId.get(lane.id)?.label;
-    }
-    function control(key, value, label) {
-      return button(label, () => {
-        room[key] = value;
-        room.expanded = null;
-        draw(room);
-        root.querySelector('[data-control="' + value + '"]')?.focus({ preventScroll: true });
-      }, {
-        'data-control': value, 'aria-pressed': room[key] === value,
-      });
-    }
-    function segment(label, ...controls) {
-      return h('div', { className: 'ag-hub-segment', role: 'group', 'aria-label': label }, controls);
-    }
-    const header = h('header', { className: 'ag-hub-room-header' },
-      h('div', { style: rowStyle }, button(L('← 项目总览', '← Projects'), () => onBack?.()),
-        h('h2', null, project.name || project.label || room.id),
-        [...machines].map(([key, name]) => h('span', { className: 'ag-hub-machine' }, '● ', name, key === 'local' ? '' : ' 🔒')),
-        local && button(L('+ 新建对话', '+ New chat'), () => onStartNewChat?.(local))),
-      h('div', { style: rowStyle },
-        segment(L('视图', 'View'), control('renderer', 'kanban', L('看板', 'Board')),
-          control('renderer', 'map', L('轨道图', 'Flow')), control('renderer', 'list', L('列表', 'List'))),
-        room.renderer !== 'kanban' && segment(L('分组', 'Group by'),
-          control('laneBy', 'machine', L('按终端', 'By terminal')),
-          map.coverage.hasWorktrees && control('laneBy', 'worktree', L('按分支', 'By branch')),
-          !!tracks?.length && control('laneBy', 'topic', L('按主题', 'By topic'))),
-        room.renderer === 'map' && segment(L('缩放', 'Zoom'),
-          control('zoom', 'week', L('周视图', 'Week')), control('zoom', 'day', L('日视图', 'Day')))));
-    const strip = renderDecisionStrip?.({ decisions: projectDecisions(room), L, onAction: onDecisionAction });
-    const brief = briefBar(room, L, () => synthesize(room, false), async (prefs, key) => {
-      const saved = await onSaveSynthesisPrefs?.(prefs);
-      if (saved === false || saved?.ok === false) throw new Error('save_failed');
-      if (current !== room) return;
-      sessionKey = key;
-      room.settings = null;
-      configure(room, prefs);
-      draw(room);
-      room.notify?.();
-    });
-    function select(id) {
-      room.selected = id;
-      draw(room);
-      root.querySelector('.ag-hub-drawer button')?.focus({ preventScroll: true });
-    }
-    const options = { map: displayMap, layout, selectedNodeId: room.selected, L, formatAge, onSelectNode: select };
-    const canvas = h('div', { className: 'ag-hub-canvas ag-hub-map-wrap', 'data-view': room.renderer, 'data-mode': layout.mode });
-    if (room.renderer === 'kanban') canvas.append(renderProjectKanbanBoard(options));
-    else if (!map.nodes.length) canvas.append(h('p', null, L('暂无对话', 'No conversations yet')));
-    else if (room.renderer === 'list') canvas.append(renderProjectMapAccessibleList(options));
-    else {
-      canvas.append(h('div', { className: 'ag-hub-mode' },
-        layout.mode === 'git-graph' ? L('Git 分支图', 'Git graph') : L('时间泳道', 'Chronological swimlanes')));
-      canvas.append(renderProjectMapSvg({ ...options, onExpandFold(id) {
-        room.expanded = room.expanded === id ? null : id;
-        draw(room);
-      } }));
-      const lane = layout.lanes.find(item => item.id === room.expanded && item.overflow);
-      if (lane) canvas.append(renderProjectMapAccessibleList({
-        ...options, layout: { ...layout, lanes: [{ ...lane, nodes: [] }] },
+  function environmentCard(local) {
+    const { dirPath } = local;
+    const open = () => onOpenDir?.(current.local);
+    const monitor = strokeSvg(14, [
+      ['rect', { x: 1.8, y: 2.5, width: 12.4, height: 8.5, rx: 1.4 }], 'M5.5 13.5h5M8 11v2.5',
+    ], { 'aria-hidden': 'true' });
+    return h('section', { className: 'ag-pd-env-card' },
+      h('div', { className: 'ag-pd-env-head' }, L('工作环境', 'Environment'),
+        button(L('打开目录 ↗', 'Open folder ↗'), open, { disabled: !dirPath })),
+      h('div', { className: 'ag-pd-env-row' }, monitor, L('本机工作区', 'This computer')),
+      button([iconFolder16(), h('span', { className: 'ag-proj-truncate' }, local.name || local.id),
+        h('span', { className: 'ag-pd-path ag-proj-truncate' },
+          dirPath ? formatShortHomePath?.(dirPath) || local.shortPath || dirPath : L('未绑定目录', 'No folder'))],
+      open, {
+        className: 'ag-pd-env-row', title: dirPath, disabled: !dirPath,
+        async onContextmenu(event) {
+          if (!dirPath || !window.navigator.clipboard?.writeText) return;
+          event.preventDefault();
+          try { await window.navigator.clipboard.writeText(dirPath); } catch {}
+        },
       }));
+  }
+
+  function rulesCard(dirPath) {
+    const open = () => {
+      if (dirPath && current?.rules?.el === el) onOpenGuidelines?.(current.local);
+    };
+    const docs = h('div', { className: 'ag-pd-docs' },
+      dirPath ? L('读取中…', 'Loading…') : L('此项目没有本地目录', 'No local folder for this project'));
+    const el = h('section', { className: 'ag-pd-rules-card' },
+      h('div', { className: 'ag-pd-rules-head' }, L('项目规范与记忆', 'Project rules and memory'),
+        button(L('编辑', 'Edit'), open, { disabled: !dirPath, 'aria-label': L('编辑规则与记忆', 'Edit rules and memory') })),
+      docs);
+
+    function docRow({ name, relPath, lineCount, description }, preview) {
+      return button([
+        h('span', { className: 'ag-pd-doc-name ag-proj-truncate' }, name),
+        Number.isFinite(lineCount) && h('span', { className: 'ag-pd-doc-count' },
+          lineCount + L(' 行', lineCount === 1 ? ' line' : ' lines')),
+        preview && h('span', { className: 'ag-pd-rules-preview' }, preview),
+        description && h('span', { className: 'ag-pd-doc-description ag-proj-truncate' }, description),
+      ], open, { className: 'ag-pd-doc-row', title: [relPath, description].filter(Boolean).join('\n') });
     }
-    const body = h('div', { className: 'ag-hub-room-body' }, canvas);
-    if (room.byId.has(room.selected)) body.append(details(room, layout, L, () => {
-      const selected = room.selected;
-      room.selected = null;
-      draw(room);
-      const origin = [...root.querySelectorAll('[data-node-id]')].find(el => el.dataset.nodeId === selected);
-      (origin || root.querySelector('[data-control][aria-pressed="true"]'))?.focus({ preventScroll: true });
-    }, select, onOpenChat, onStartNewChat));
-    const previous = root.querySelector('.ag-hub-canvas');
-    const sameView = previous?.dataset.view === room.renderer;
-    const left = sameView ? previous.scrollLeft : 0;
-    const top = sameView ? previous.scrollTop : 0;
-    const opening = !root.querySelector('.ag-hub-drawer') && body.querySelector('.ag-hub-drawer');
-    root.replaceChildren(header, ...(strip ? [strip] : []), brief, body);
-    if (opening && document.documentElement.dataset.agyMotion !== 'off' &&
-        !document.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
-      opening.animate?.([{ transform: 'translateX(16px)', opacity: 0 }, { transform: 'translateX(0)', opacity: 1 }],
-        { duration: 160, easing: 'ease-out' });
+
+    const ruleGroup = h('details', { className: 'ag-pd-doc-group', open: true });
+    const memoryGroup = h('details', { className: 'ag-pd-doc-group', open: true });
+    function group(section, label, files) {
+      if (!files.length) return null;
+      return setChildren(section, h('summary', null, label), files.map(file => docRow(file)));
     }
-    canvas.scrollLeft = left;
-    canvas.scrollTop = top;
-    if (room.selected && (opening || !sameView)) {
-      canvas.querySelector('[data-selected="true"]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+
+    // The room key includes dirPath. Leaving drops both the cached card and its pending request.
+    let refreshAt = 0;
+    async function refresh() {
+      if (!dirPath || Date.now() < refreshAt) return;
+      refreshAt = Infinity;
+      const data = await desktopRpc.studio.guidelines.get({ repoRoot: dirPath });
+      if (current?.rules?.el !== el) return;
+      const root = data?.ok && data.rootAgents;
+      // The daemon returns file metadata. Project context supplies the unmanaged AGENTS.md body.
+      let content = root?.content;
+      if (root?.exists && content == null) {
+        const context = await desktopRpc.project.context.read({ dirPath: data.repoRoot || dirPath });
+        if (current?.rules?.el !== el) return;
+        if (context?.ok) content = context.instructions;
+      }
+      refreshAt = Date.now() + GUIDELINES_TTL;
+      if (!root) {
+        setLeafText(docs, L('暂时无法读取项目规范', 'Project rules unavailable'));
+        return;
+      }
+      const preview = !root.exists
+        ? L('尚未配置，点击创建', 'Not configured. Click to create.')
+        : instructionsPreview(content || '') || L('点击查看项目规范与记忆', 'View project rules and memory');
+      const topics = data.memory?.topics || [];
+      const notes = data.memory?.recentNotes ?? data.recentNotes ?? data.memoryNotes ?? [];
+      const memory = topics.length ? topics : notes.map(note => ({
+        name: note.relPath?.split('/').pop() || note.topic || L('记忆', 'Memory'),
+        relPath: note.relPath, description: note.text,
+      }));
+      const pending = data.pendingProposals?.length;
+      setChildren(docs,
+        pending > 0 && button(pending + L(' 条待审自进化提案 · 去处理 →',
+          pending === 1 ? ' pending proposal · Review →' : ' pending proposals · Review →'), open, { className: 'ag-pd-pending' }),
+        docRow({ name: 'AGENTS.md', relPath: 'AGENTS.md', lineCount: root.exists ? root.lineCount : null }, preview),
+        group(ruleGroup, L('项目规则', 'Project rules'), data.onDemandRules ?? data.rules ?? []),
+        group(memoryGroup, L('项目记忆', 'Project memory'), memory));
     }
+    return { el, refresh };
   }
 
-  function update(room) {
-    room.map = mergeDaemonMapOverlay(room.base, room.overlay);
-    room.byId = new Map(room.map.nodes.map(node => [node.id, node]));
-    configure(room, room.config);
-    draw(room);
+  // The shared shadow picker observes this trigger for changes to the live selection.
+  function capsuleAnchor() {
+    const trigger = h('button', {
+      type: 'button', id: 'ag-pd-model-btn', className: 'ag-pd-model-btn', 'data-ag-pd-model-trigger': 'true',
+      tabindex: -1, 'aria-hidden': 'true',
+    });
+    return {
+      trigger,
+      sync(model) {
+        const selected = modelApi?.discoverModelSelectorApi?.(trigger)?.selectedModel;
+        setLeafText(trigger, selected?.label || model || L('项目默认模型', 'Project default model'));
+      },
+    };
   }
 
-  async function hydrate(room) {
-    let overlay;
-    try { overlay = await callMapRead(readInput(room)); } catch { return; }
-    if (room !== current || !overlay?.ok) return;
-    room.overlay = overlay;
-    update(room);
-    room.notify?.();
-  }
-
-  function configure(room, config) {
-    room.config = config;
-    const input = config.provider === 'disabled' ? null : synthesisInput(room, L);
-    const signature = JSON.stringify(input);
-    if (room.signature === signature) return;
-    room.signature = signature;
-    room.request = null;
-    room.input = input;
-    room.result = null;
-    room.failed = room.busy = false;
-    if (input) synthesize(room, true);
-  }
-
-  async function synthesize(room, cacheOnly) {
-    const request = { ...room.input, cacheOnly, force: !cacheOnly };
-    if (cacheOnly) {
-      request.evidence = request.evidence.map(({ title, branch, artifactTitles, ...meta }) => meta);
-    } else {
-      request.apiKey = room.config.apiKey || (room.config.provider === 'gemini' && !room.config.baseUrl ? sessionKey : undefined);
+  function composer(local, picker) {
+    const name = local.name || local.id;
+    const placeholder = L('在「' + name + '」中发起新对话…', 'Start a chat in ' + name + '…');
+    const key = local.instanceKey || local.id;
+    const input = h('textarea', {
+      className: 'ag-pd-composer-input', placeholder, 'aria-label': placeholder, rows: 2, value: drafts.get(key) || '',
+      onInput() { drafts.set(key, input.value); resize(); },
+      onKeydown(event) {
+        if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229 || event.shiftKey) return;
+        event.preventDefault();
+        submit();
+      },
+    });
+    const send = button(strokeSvg(18, ['M8 13V3M3 8l5-5 5 5'], { 'aria-hidden': 'true', 'stroke-width': 1.8 }),
+      submit, { className: 'ag-pd-send-btn', 'aria-label': L('发起对话', 'Start chat') });
+    function resize() {
+      send.disabled = !input.value.trim();
+      input.style.height = 'auto';
+      input.style.height = Math.min(200, Math.max(54, input.scrollHeight)) + 'px';
     }
-    room.request = request;
-    room.busy = true;
-    if (!cacheOnly) draw(room);
-    let result;
-    try { result = await callMapSynthesize(request); } catch { result = null; }
-    if (room !== current || room.request !== request) return;
-    room.busy = false;
-    room.failed = !result?.ok;
-    room.result = room.failed ? null : result.cached ? { ...result.cached, stale: true } : result;
-    draw(room);
-    room.notify?.();
-  }
-
-  function render({ logicalProject: project, decisions = [], synthesisConfig, onRequestRerender }) {
-    const id = project.logicalId || project.id || project.instanceKey || project.name;
-    const local = isLocal(project.primaryLocalProject) ? project.primaryLocalProject : null;
-    const dirPath = local?.dirPath || (isLocal(project) ? project.dirPath : null);
-    const entry = JSON.stringify([id, project.rev, dirPath]);
-    const fresh = current?.entry !== entry;
-    if (fresh) {
-      const previous = current?.id === id ? current : null;
-      current = {
-        id, entry, dirPath, root: previous?.root || h('section', { className: 'ag-hub-room' }),
-        zoom: previous?.zoom || 'week', laneBy: previous?.laneBy || 'machine',
-        renderer: previous?.renderer || 'kanban', selected: previous?.selected,
-      };
+    function submit() {
+      const text = input.value.trim();
+      if (!text || onStartNewChat?.(current.local, text) === false) return;
+      drafts.delete(key);
+      input.value = '';
+      resize();
     }
-    const config = synthesisConfig?.provider ? synthesisConfig : { provider: 'disabled' };
-    Object.assign(current, { local, project, decisions, notify: onRequestRerender, base: buildReduxChronologicalMap(project), config });
-    update(current);
-    if (fresh && dirPath && callMapRead) hydrate(current);
-    return current.root;
+    resize();
+    if (input.value) queueMicrotask(() => { if (input.isConnected) resize(); });
+    return h('div', { className: 'ag-pd-composer-wrap' },
+      h('div', { className: 'ag-pd-composer-box' }, input,
+        h('footer', { className: 'ag-pd-composer-foot' },
+          h('div', { className: 'ag-pd-composer-right' }, picker.trigger, send))));
   }
 
-  function leave() {
-    current = null;
+  function header(project, local, machine, choices) {
+    const switcher = h('select', {
+      className: 'ag-pd-switcher', 'aria-label': L('切换项目', 'Switch project'),
+      onChange() { onSwitchProject?.(current.choices[switcher.selectedIndex]); },
+    }, choices.map(lp => h('option', {
+      value: lp.logicalId || lp.id, selected: lp === project,
+    }, lp.name)));
+    return h('header', { className: 'ag-pd-header ag-ledger-header' },
+      button(L('← 项目总览', '← Projects'), onBack, { className: 'ag-pd-back' }),
+      '/', switcher,
+      h('span', { className: 'ag-pd-terminal' }, h('span', { className: 'ag-machine-dot' }),
+        local ? L('本机', 'Local') : machine?.label || machine?.hostId || L('远程', 'Remote')),
+      local && h('span', { id: 'agy-pd-hero-usage', className: 'ag-pd-chip', hidden: true }),
+      local && h('div', { className: 'ag-pd-tools' },
+        button(L('打开目录', 'Open folder'), () => onOpenDir?.(current.local), { disabled: !local.dirPath }),
+        button(L('工作规范', 'Working guidelines'), () => onOpenGuidelines?.(current.local), { disabled: !local.dirPath }),
+        button('⋯', event => onOpenProjectMenu?.(current.local, event.currentTarget), {
+          'aria-label': L('项目操作', 'Project actions'),
+        })));
   }
 
-  function dispose() {
-    leave();
-    sessionKey = '';
+  function rename(id, title) {
+    let done = false;
+    const input = h('input', {
+      className: 'ag-pd-rename', 'data-ag-recent-rename-input': '', 'aria-label': L('重命名', 'Rename'),
+      value: title.textContent, maxlength: 120, onBlur: () => finish(true),
+      onClick: e => e.stopPropagation(),
+      onKeydown(event) {
+        event.stopPropagation();
+        if (event.isComposing || !['Enter', 'Escape'].includes(event.key)) return;
+        event.preventDefault();
+        finish(event.key === 'Enter');
+      },
+    });
+    function finish(save) {
+      if (done) return;
+      done = true;
+      input.replaceWith(title);
+      const text = input.value.trim();
+      if (save && text && text !== title.textContent) onMutateChat?.(id, { title: text });
+    }
+    title.replaceWith(input);
+    input.focus();
+    input.select();
   }
 
-  return { render, leave, dispose };
+  function chatRow([id, label, kind, pinned, age, editable]) {
+    const title = h('span', { className: 'ag-pd-title ag-proj-truncate', title: label }, label);
+    const open = () => onOpenChat?.(id);
+    return h('div', {
+      className: 'ag-pd-chat-row ag-ledger-entry', 'data-cid': id, 'data-editable': editable ? 'true' : null, tabindex: 0,
+      onClick: open, onKeydown(event) {
+        if (event.target === event.currentTarget && event.key === 'Enter') open();
+      },
+    },
+    h('span', { className: 'ag-pd-dot', 'data-status': kind }),
+    pinned && iconRecentPin(), title,
+    h('span', { className: 'ag-pd-chat-meta' },
+      h('span', { className: 'ag-pd-chat-usage', 'data-ag-pd-chat-usage': id, hidden: true }),
+      h('time', null, age)),
+    editable && h('div', { className: 'ag-pd-chat-actions', onClick: e => e.stopPropagation() },
+      button(pinned ? L('取消置顶', 'Unpin') : L('置顶', 'Pin'),
+        () => onMutateChat?.(id, { pinned: !pinned }), { 'data-action': 'pin' }),
+      button(L('重命名', 'Rename'), () => rename(id, title), { 'data-action': 'rename' }),
+      button(L('归档', 'Archive'), () => onMutateChat?.(id, { archived: true }), { 'data-action': 'archive' })));
+  }
+
+  function conversations(local) {
+    let filter = 'all', chats = [], rowsKey, pillsKey;
+    const pills = h('div', { className: 'ag-pd-filters' });
+    const rows = h('div', { className: 'ag-pd-rows ag-ledger-body' });
+    const count = h('strong');
+    const placeholder = L('筛选对话…', 'Filter chats…');
+    const search = h('input', { type: 'search', placeholder, 'aria-label': placeholder, onInput: filterRows });
+    function filterRows() {
+      draw();
+      onRowsChanged?.();
+    }
+    const labels = {
+      all: L('全部', 'All'), waiting: L('待确认', 'Pending'), running: L('运行中', 'Running'), pinned: L('已置顶', 'Pinned'),
+    };
+    function matches(chat, key) {
+      return key === 'all' || (key === 'pinned' ? chat.pinned : status(chat) === key);
+    }
+    function draw() {
+      const query = search.value.trim().toLowerCase();
+      const visible = chats.filter(chat => matches(chat, filter) && (chat.title || '').toLowerCase().includes(query));
+      const entries = visible.map(chat => [
+        cid(chat), chat.title, status(chat), !!chat.pinned, formatAge(chat.lastSec),
+        !!local && !chat.isRemote && !chat.readOnly && !chat.remoteHostId && !isRemoteProjectId(cid(chat)),
+      ]);
+      const signature = JSON.stringify([filter, query, entries]);
+      if (signature !== rowsKey) {
+        setChildren(rows, entries.map(chatRow),
+          !visible.length && h('p', { className: 'ag-proj-empty' }, L('暂无对话', 'No chats')));
+        rowsKey = signature;
+      }
+      // Chats outside the search results can still change the available filters.
+      const keys = Object.keys(labels).filter(key => key === 'all' || filter === key || chats.some(chat => matches(chat, key)));
+      const nextPills = JSON.stringify([filter, keys]);
+      if (nextPills === pillsKey) return;
+      setChildren(pills, keys.map(key => button(labels[key], () => { filter = key; filterRows(); },
+        { 'data-filter': key, 'aria-pressed': key === filter })));
+      pillsKey = nextPills;
+    }
+    return {
+      el: h('section', null, h('div', { className: 'ag-pd-controls' }, count, pills, search), rows),
+      update(items) {
+        chats = items.filter(isManualChat).sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.lastSec - a.lastSec);
+        setLeafText(count, L('对话', 'Chats') + ' (' + chats.length + ')');
+        if (!rows.querySelector('.ag-pd-rename')) draw();
+      },
+    };
+  }
+
+  function render({ logicalProject: project, coreProjects = [], instanceKey, model = defaultModel, modelEffortPicker = true }) {
+    const selected = project.instances?.find(p => p.instanceKey === instanceKey);
+    const candidate = selected || project.primaryLocalProject || project;
+    const local = !project.readOnly && !candidate.isRemote && !isReadOnlyProject(candidate) &&
+      (!candidate.machineKey || candidate.machineKey === 'local') &&
+      !isRemoteProjectId(candidate.instanceKey || project.logicalId) ? candidate : null;
+    const machine = project.machines?.find(m => m.hostId === candidate.remoteHostId) || project.machines?.[0];
+    const key = JSON.stringify([project.logicalId, project.seriesKey, candidate.instanceKey, local?.id,
+      candidate.name, local?.dirPath, modelEffortPicker, L('中', 'en')]);
+    if (key !== current?.key) {
+      leave();
+      const list = conversations(local);
+      const picker = local && (modelEffortPicker === false ? createProjectModelMenu(modelApi, L) : capsuleAnchor());
+      const slot = local && h('div', { id: 'agy-pd-usage-slot' });
+      const rules = local && rulesCard(local.dirPath);
+      const el = h('div', { className: 'ag-hub-room' }, h('header'),
+        h('div', { className: 'ag-pd-columns', 'data-single': local ? null : 'true' },
+          h('div', { className: 'ag-pd-main' }, local && composer(local, picker), list.el),
+          local && h('aside', { className: 'ag-pd-side' }, environmentCard(local), slot, rules.el)));
+      current = { key, el, slot, list, picker, rules };
+    }
+    const { el, slot, list } = current;
+    current.local = local;
+    current.choices = coreProjects.includes(project) ? coreProjects : [project, ...coreProjects];
+    const headerKey = JSON.stringify([project.logicalId, project.name, machine?.hostId, machine?.label,
+      local?.id, !!local?.dirPath, current.choices.map(p => [p.logicalId || p.id, p.name, p === project])]);
+    if (headerKey !== current.headerKey) {
+      el.firstElementChild.replaceWith(header(project, local, machine, current.choices));
+      current.headerKey = headerKey;
+    }
+    if (slot) {
+      current.rules.refresh();
+      syncModel(model);
+      const ids = local.usageChatIds || project.usageChatIds || project.chats.map(cid);
+      setAttr(slot, 'data-ag-pd-proj-id', local.id);
+      setAttr(slot, 'data-ag-pd-chat-ids', ids.filter(id => !isRemoteProjectId(id)).join(','));
+      setAttr(slot, 'data-ag-pd-dir', local.dirPath || '');
+    }
+    const children = new Set((project.parentEdges || []).map(edge => edge.childId));
+    for (const chat of project.chats) for (const child of chat.children || []) children.add(cid(child));
+    list.update(project.chats.filter(chat => !children.has(cid(chat))));
+    return el;
+  }
+
+  function syncModel(model) { current?.picker?.sync(model); }
+  function leave() { current?.picker?.close?.(); current = null; }
+  function dispose() { leave(); drafts.clear(); }
+  return { render, syncModel, leave, dispose };
 }

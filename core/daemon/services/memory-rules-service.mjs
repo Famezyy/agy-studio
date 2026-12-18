@@ -418,17 +418,30 @@ export function getWorkingGuidelines(payload = {}, opts = {}) {
   const memDir = mainRoot ? path.join(mainRoot, '.agents', 'memory') : '';
   const indexPath = memDir ? path.join(memDir, 'MEMORY.md') : '';
   const indexExists = Boolean(indexPath && fs.existsSync(indexPath));
-  let topicCount = 0;
+  const topics = [];
   if (memDir && fs.existsSync(memDir)) {
-    try { topicCount = fs.readdirSync(memDir).filter((n) => /\.md$/i.test(n) && n.toLowerCase() !== 'memory.md').length; } catch {}
+    let entries = [];
+    try { entries = fs.readdirSync(memDir, { withFileTypes: true }); } catch {}
+    for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+      const { name } = entry;
+      if (!entry.isFile() || !/\.md$/i.test(name) || name.toLowerCase() === 'memory.md') continue;
+      const abs = path.join(memDir, name);
+      let lineCount = null;
+      try { lineCount = fs.readFileSync(abs, 'utf8').split(/\r?\n/).length; } catch {}
+      topics.push({ name, relPath: `.agents/memory/${name}`, path: abs, lineCount });
+    }
   }
+  const topicCount = topics.length;
 
   const pendingProposals = readJsonl(paths.proposalsFile).map((rec, idx) => normalizeProposal(rec, idx))
     .filter((p) => p.status === 'pending' && (p.ts <= 0 || nowMs - p.ts <= PROPOSAL_TTL_MS) && (!mainKey || repoKeyOf(p.repoRoot) === mainKey));
   const memoryNotes = readJsonl(paths.journalFile).map((rec, idx) => normalizeMemoryNote(rec, mainRoot, idx))
     .filter((n) => !n.undone && (!mainKey || !n.repoRoot || normalizePolicyKey(n.repoRoot) === mainKey)).reverse().slice(0, 20);
   const rootAgents = { layer: 1, kind: 'root_agents', label: 'AGENTS.md', relPath: 'AGENTS.md', path: agentsPath, exists: agentsExists, lineCount: agentsLines, count: agentsLines };
-  const memory = { layer: 3, kind: 'memory', label: '.agents/memory/MEMORY.md', path: indexPath, indexPath, exists: indexExists || topicCount > 0, indexExists, topicCount, count: topicCount, recentNotes: memoryNotes };
+  const memory = {
+    layer: 3, kind: 'memory', label: '.agents/memory/MEMORY.md', path: indexPath, indexPath,
+    exists: indexExists || topicCount > 0, indexExists, topicCount, count: topicCount, topics, recentNotes: memoryNotes,
+  };
   return {
     ok: true, scope: payload.scope === 'global' ? 'global' : 'project', repoRoot: mainRoot, projectName: mainRoot ? path.basename(mainRoot) : '',
     fastIoRulesEnabled: prefs.fastIoRulesEnabled !== false, rootAgents, onDemandRules: rules, rules, memory,

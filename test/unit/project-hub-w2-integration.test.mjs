@@ -1,41 +1,46 @@
 import '../hermetic-preload.mjs';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import fs, { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { setImmediate as settle } from 'node:timers/promises';
 import { JSDOM } from 'jsdom';
 import { loadStudioPrefs, saveStudioPrefs } from '../../core/daemon/prefs-bundle.mjs';
+import { getWorkingGuidelines } from '../../core/daemon/services/memory-rules-service.mjs';
 import { DEFAULT_PROJECT_HUB, validateProjectHubPrefs } from '../../studio/shared/project-hub-schema.mjs';
-import { createProjectMapCoverage, createProjectMapNode } from '../../studio/shared/project-map-schema.mjs';
+import { buildUserCustomJs } from '../../studio/build.mjs';
 
 const read = file => readFileSync(new URL('../../' + file, import.meta.url), 'utf8');
-const bundle = read('user/custom.js');
+const { code: bundle } = await buildUserCustomJs({ writeToRepo: false });
+
 const styles = read('studio/styles/00-tokens.css') + read('studio/styles/projects-grid-modal.css');
 const view = '#ag-claude-projects-view';
 const localCard = '.ag-hub-card[data-logical-id="local::repo"]';
 const remote = 'rc~home~00000000-0000-4000-8000-000000000001';
+const nowSec = Math.floor(Date.now() / 1000);
+const dismissalStore = 'ag_hub_dismissed_v1';
 const chat = summary => ({
-  projectId: 'repo', summary, lastModifiedTime: 1800000000, annotations: { lastUserViewTime: 1800000000 },
+  projectId: 'repo', summary, lastModifiedTime: nowSec, annotations: { lastUserViewTime: nowSec },
 });
-const inbox = (complete, ...items) => ({ ok: true, items, coverage: { complete } });
 const local = { id: 'repo', name: 'MAGA', folderUris: ['file:///repo'] };
 const twin = { id: 'repo', locationId: 'rc~home', name: 'agy-studio' };
 
-function launch(t, { getInbox = () => inbox(false), readMap, summaries, projects = [local, twin],
+function launch(t, { usage, guidelines, sidebarActions, modelEffortPicker = true,
+  summaries, projects = [local, twin], savedDismissals,
   stateDir, noStore = false, disconnected = false } = {}) {
   if (!stateDir) {
     stateDir = mkdtempSync(join(tmpdir(), 'hub-wiring-'));
     t.after(() => rmSync(stateDir, { recursive: true, force: true }));
   }
-  const prefs = () => loadStudioPrefs({ stateDir });
+  const prefs = () => ({ ...loadStudioPrefs({ stateDir }), modelEffortPicker });
   const { window } = new JSDOM('<!doctype html><aside class="bg-sidebar">' +
     '<button data-testid="automations-button"></button><button data-testid="customize-sidebar-button"></button>' +
     '<div data-testid="conversation-list-sidebar"></div></aside>', {
     url: 'https://127.0.0.1/', runScripts: 'outside-only', pretendToBeVisual: true,
   });
   t.after(() => { window.__agyStudio?.dispose(); window.close(); });
+  if (savedDismissals) window.localStorage.setItem(dismissalStore, savedDismissals);
   const doc = window.document;
   const find = selector => doc.querySelector(selector);
   const all = selector => [...doc.querySelectorAll(selector)];
@@ -55,7 +60,7 @@ function launch(t, { getInbox = () => inbox(false), readMap, summaries, projects
   };
   find('[data-testid="customize-sidebar-button"]').__reactFiber$env = { memoizedProps: controls };
   if (!noStore) find('[data-testid="conversation-list-sidebar"]').__reactFiber$store = {
-    memoizedProps: { sidebarStore: { getState: () => state } },
+    memoizedProps: { sidebarStore: { getState: () => state }, sidebarActions },
   };
   const calls = [];
   const requests = name => calls.filter(call => call.name === name).map(call => call.payload);
@@ -63,9 +68,8 @@ function launch(t, { getInbox = () => inbox(false), readMap, summaries, projects
   window.ctx = { modules: { i18n: true, claudeUxProjects: true }, studioPrefs: prefs(), onCleanup() {} };
   if (!disconnected) window.__agProjectCall = (name, payload) => {
     calls.push({ name, payload: structuredClone(payload) });
-    if (name === 'studio.inbox.get') return getInbox(payload);
-    if (name === 'project.map.read') return readMap?.(payload) ?? { ok: false };
-    if (name === 'project.map.synthesize') return { ok: true, cached: null };
+    if (name === 'studio.usage.get' && usage) return usage(payload);
+    if (name === 'studio.guidelines.get' && guidelines) return guidelines;
     if (name === 'studio.prefs.get') return { ok: true, prefs: prefs() };
     if (name === 'studio.prefs.save') return saveStudioPrefs(payload, { stateDir });
     return { ok: false, error: 'unknown_action' };
@@ -76,119 +80,201 @@ function launch(t, { getInbox = () => inbox(false), readMap, summaries, projects
   return { window, doc, find, all, click, escape, open, state, controls, requests, stateDir, hub: () => prefs().projectHub };
 }
 
-test('W1 Cockpit opens across online terminals and preserves Queue, By terminal and sidebar filters', t => {
-  const { all, find, click, open, requests, controls } = launch(t);
+test('W1 single Cockpit opens across online terminals and preserves sidebar filters', t => {
+  const { all, find, open, requests, controls } = launch(t);
   assert.equal(find(view).dataset.agProjView, 'hub');
-  assert.deepEqual(all(view + ' [data-view]').map(tab => tab.textContent), ['驾驶舱', '队列', '按终端']);
-  assert.ok(find('.ag-hub-decisions'));
+  assert.equal(all(view + ' [data-view]').length, 0);
+  assert.equal(find(view + ' .ag-proj-strip'), null);
+  assert.deepEqual(all('.ag-proj-tools > *').map(el => el.id || el.textContent),
+    ['项目', 'ag-proj-search-input', 'ag-proj-sort', '+ 新建项目', '×']);
+  assert.equal(find('.ag-hub-decisions'), null);
+  assert.deepEqual(all('#ag-proj-sort option').map(o => o.textContent), ['最近活跃', '用量', '名称']);
   assert.ok(find('.ag-hub-routine-strip'));
   assert.equal(all('.ag-hub-grid .ag-hub-card').length, 2);
   assert.deepEqual(all('.ag-hub-terminal-section').map(section => section.dataset.terminalId), ['local', 'rc~home']);
   assert.match(find('[data-terminal-id="rc~home"] .ag-hub-terminal-head').textContent, /Home PC/);
-  click('[data-view="queue"]');
-  assert.equal(all(view + ' [data-ag-chat-id]').length, 2);
-  click('[data-view="machines"]');
-  assert.equal(all('.ag-proj-machine').length, 2);
-  assert.equal(requests('studio.inbox.get').length, 1);
+  assert.equal(requests('studio.inbox.get').length, 0);
   open();
   open();
   assert.equal(find(view).dataset.agProjView, 'hub');
-  assert.equal(requests('studio.inbox.get').length, 2);
+  assert.equal(requests('studio.inbox.get').length, 0);
   assert.deepEqual(controls.filterBy, ['env:local']);
   assert.equal(controls.toggleFilter.mock.callCount(), 0);
 });
 
-test('W2 global inbox normalizes children, protects coverage and discards a late response', async t => {
-  const pending = [];
-  const { window, state, find, requests, click } = launch(t, {
-    summaries: { root: chat('Root'), child: { ...chat('Worker'), parentConversationId: 'root', status: 2 } },
-    getInbox() {
-      const request = Promise.withResolvers();
-      pending.push(request);
-      return request.promise;
+test('W1 openProjectsView resolves native, instance and logical IDs and falls back to the Cockpit', t => {
+  const { window, find, all, escape, click, hub } = launch(t, { summaries: {
+    root: chat('Build'), [remote]: { ...chat('Remote work'), waitingSteps: [{}] },
+  } });
+  const openProject = window.__agyStudio.openProject;
+  for (const [id, name, cid] of [['repo', 'MAGA', 'root'], ['rc~home::repo', 'agy-studio', remote]]) {
+    openProject(id);
+    assert.equal(find('.ag-pd-switcher').selectedOptions[0].textContent, name);
+    assert.equal(find('.ag-pd-chat-row').dataset.cid, cid);
+    assert.equal(!!find('.ag-pd-side'), id === 'repo');
+    assert.equal(find('.ag-pd-columns').dataset.single, id === 'repo' ? undefined : 'true');
+    assert.equal(find('.ag-proj-tools').hidden, true);
+    assert.equal(find('.ag-proj-tools [data-view], .ag-proj-strip'), null);
+    escape();
+    assert.ok(find('.ag-hub-portfolio'));
+    assert.equal(find('.ag-proj-tools').hidden, false);
+  }
+  click(localCard + ' .ag-hub-menu-toggle');
+  click('.ag-hub-menu:not([hidden]) [data-action="link"]');
+  click('.ag-hub-link-popover [data-instance-key="rc~home::repo"]');
+  const groupId = hub().groups[0].id;
+  openProject(groupId);
+  assert.equal(find('.ag-pd-switcher').value, groupId);
+  assert.equal(all('.ag-pd-chat-row').length, 2);
+  for (const id of ['missing', '']) {
+    openProject(id);
+    assert.ok(find('.ag-hub-portfolio'));
+    assert.equal(find('.ag-hub-room'), null);
+  }
+  escape();
+  assert.equal(find(view), null);
+});
+
+test('AC3 AC5 usage sorts existing cards on arrival and hydrates local detail without Git scans', async t => {
+  const pending = Promise.withResolvers();
+  const { find, click, all, window, requests } = launch(t, {
+    projects: [local, { id: 'other', name: 'Alpha', folderUris: ['file:///other'] }, twin],
+    summaries: {
+      root: chat('Build'), archived: { ...chat('Archived'), archived: true },
+      child: { ...chat('Worker'), parentConversationId: 'root' }, hidden: { ...chat('Hidden'), agentInitiated: true },
     },
+    usage: payload => payload.projectGroups ? pending.promise : {
+      ok: true, days: [{ date: '2025-01-01', output: 34200000 }], byChat: { root: { totalTokens: 34200000 } },
+    },
+    guidelines: { ok: true, rootAgents: { exists: false }, memory: {
+      recentNotes: [{ relPath: '.agents/memory/legacy.md', text: 'Saved note' }],
+    } },
   });
-  assert.match(find('.ag-hub-decisions').textContent, /部分状态同步中/);
-  const [payload] = requests('studio.inbox.get');
-  assert.ok(!('projectId' in payload));
-  const child = payload.liveConversations.find(item => item.id === 'child');
-  assert.equal(child.status, 'RUNNING');
-  assert.equal(child.parentConversationId, 'root');
-  const refresh = () => {
-    state.trajectorySummaries.summaries = { ...state.trajectorySummaries.summaries };
-    window.__agyStudio.kernel.flush(true);
-  };
-  pending[0].resolve(inbox(false));
   await settle();
-  assert.doesNotMatch(find('.ag-hub-decisions').textContent, /全部清空/);
-  refresh();
-  pending[1].resolve(inbox(true));
+  const cards = () => all('[data-terminal-id="local"] .ag-proj-card');
+  const first = cards()[0];
+  assert.equal(first.dataset.agProjId, 'repo');
+  assert.doesNotMatch(find(view).textContent, /Archived|Worker|Hidden|待合并|landable|⎇|AGENTS|worktree/);
+  const sort = find('#ag-proj-sort');
+  function change(mode) {
+    sort.value = mode;
+    sort.dispatchEvent(new window.Event('change'));
+  }
+  change('usage');
+  pending.resolve({ ok: true, byProject: { repo: { totalTokens: 20 }, other: { totalTokens: 3000 } } });
   await settle();
-  assert.match(find('.ag-hub-decisions').textContent, /全部清空/);
-  refresh();
-  refresh();
-  assert.equal(pending.length, 4);
-  pending[3].resolve(inbox(true, { kind: 'question', cid: 'child', rootCid: 'root', summary: 'Proceed?' }));
+  assert.equal(cards()[1], first);
+  assert.equal(cards()[0].querySelector('.ag-proj-card-usage').textContent, '3.0k');
+  change('recent');
+  assert.equal(cards()[0], first);
+  change('name');
+  assert.equal(cards()[1], first);
+  click(localCard);
   await settle();
-  pending[2].resolve(inbox(true));
-  await settle();
-  assert.match(find('.ag-hub-dec-card').textContent, /Proceed/);
-  click('.ag-hub-dec-card button');
-  assert.equal(window.location.pathname, '/c/child');
+  assert.ok(find('.ag-pd-side > .ag-pd-env-card + #agy-pd-usage-slot #agy-pd-usage-card .ag-ov-card-body'));
+  assert.ok(find('#agy-pd-usage-slot + .ag-pd-rules-card'));
+  assert.deepEqual(requests('studio.guidelines.get'), [{ repoRoot: '/repo' }]);
+  assert.match(find('.ag-pd-rules-card').textContent, /AGENTS\.md尚未配置，点击创建.*项目记忆.*legacy\.mdSaved note/);
+  assert.equal(find('#agy-pd-hero-usage').textContent, '累计 34.2M');
+  const pill = '.ag-pd-main .ag-pd-chat-row[data-editable="true"] .ag-pd-chat-meta > [data-ag-pd-chat-usage="root"]';
+  assert.ok(find(pill + ' + time'));
+  assert.equal(find(pill).textContent, '34.2M');
+  const search = find('.ag-pd-controls input');
+  search.value = 'none';
+  search.dispatchEvent(new window.Event('input'));
+  assert.equal(find(pill), null);
+  search.value = '';
+  search.dispatchEvent(new window.Event('input'));
+  assert.equal(find(pill).textContent, '34.2M');
+  assert.equal(requests('studio.usage.get').filter(call => call.conversationIds).length, 1);
+  const calls = requests('studio.usage.get');
+  const grid = calls.find(call => call.projectGroups);
+  assert.deepEqual(grid.projectDirs, { repo: '/repo', other: '/other' });
+  const detail = calls.find(call => call.conversationIds);
+  assert.deepEqual(detail.conversationIds.sort(), ['archived', 'child', 'hidden', 'root']);
+  assert.equal(detail.projectDir, '/repo');
+  assert.equal(all('.ag-pd-chat-row').length, 1);
+  click('.ag-pd-tools button');
+  assert.deepEqual(requests('host.file.reveal'), [{ dirPath: '/repo', targetPath: '/repo', openFolder: true }]);
+  for (const name of ['studio.inbox.get', 'project.map.read', 'project.ledger.read', 'git.landingStatus.get',
+    'project.workspace.read', 'git.worktree.list']) {
+    assert.deepEqual(requests(name), []);
+  }
+  click('.ag-pd-chat-row');
+  assert.equal(window.location.pathname, '/c/root');
   assert.equal(find(view), null);
 });
 
-test('W3 missing store permits disk fallback and disconnected rooms stay deterministic', async t => {
-  const empty = launch(t, { noStore: true });
-  assert.deepEqual(empty.requests('studio.inbox.get'), [{}]);
-  const offline = launch(t, { disconnected: true });
-  assert.match(offline.find('.ag-hub-decisions').textContent, /离线受限/);
-  offline.click(localCard);
-  await settle();
-  assert.ok(offline.find('.ag-hub-kanban'));
-  offline.click('[data-control="map"]');
-  assert.equal(offline.find('svg.ag-hub-map').dataset.mode, 'chronological');
+test('Local rail shortens the home path and opens the original folder from both environment actions', t => {
+  const dirPath = '/Users/dev/Developer/MAGA';
+  const { find, click, requests } = launch(t, { projects: [{ ...local, folderUris: ['file://' + dirPath] }] });
+  click(localCard);
+  const env = find('.ag-pd-env-card');
+  assert.match(env.textContent, /本机工作区.*MAGA.*~\/Developer\/MAGA/);
+  assert.doesNotMatch(env.textContent, /worktree|branch|⎇|\/Users\//i);
+  click('.ag-pd-env-head button');
+  click('.ag-pd-env-card button[title]');
+  assert.deepEqual(requests('host.file.reveal'), Array(2).fill({ dirPath, targetPath: dirPath, openFolder: true }));
 });
 
-test('W4 room scopes decisions, upgrades SVG, opens evidence and backs out in two steps', async t => {
-  const map = Promise.withResolvers();
-  const { find, all, click, escape, requests } = launch(t, {
-    getInbox: () => inbox(true, { kind: 'review', cid: 'root' }, { kind: 'approval', cid: remote }),
-    readMap: () => map.promise,
+test('Guidelines scan supplies sorted memory files and rule descriptions to the expanded rail', async t => {
+  const stateDir = mkdtempSync(join(tmpdir(), 'hub-docs-'));
+  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  const repoRoot = join(stateDir, 'repo');
+  const memory = join(repoRoot, '.agents', 'memory'), rules = join(repoRoot, '.agents', 'rules');
+  const files = new Map([
+    [join(memory, 'host-quirks.md'), 'A\r\nB'], [join(memory, 'MEMORY.md'), 'Index'],
+    [join(memory, 'ignore.txt'), 'Skip'], [join(memory, 'dead-ends.md'), 'A\nB\nC'],
+    [join(rules, 'ui-pure-dom.md'), '---\ndescription: Safe rendering\n---\nUse DOM'],
+  ]);
+  // Virtual project files keep the daemon scan isolated from workspace rules and memory.
+  const { existsSync, readdirSync, readFileSync: readFile } = fs;
+  t.mock.method(fs, 'existsSync', path => path === memory || path === rules || files.has(path) || existsSync(path));
+  t.mock.method(fs, 'readdirSync', (dir, opts) => {
+    if (dir !== memory && dir !== rules) return readdirSync(dir, opts);
+    const entries = [...files.keys()].filter(path => path.startsWith(dir)).map(path => ({
+      name: path.slice(dir.length + 1), isFile: () => true,
+    }));
+    return [...entries, { name: 'folder.md', isFile: () => false }];
   });
-  await settle();
-  assert.equal(all('.ag-hub-dec-card').length, 2);
+  t.mock.method(fs, 'readFileSync', (file, opts) => files.get(file) ?? readFile(file, opts));
+  const guidelines = getWorkingGuidelines({ repoRoot }, { stateDir, homeDir: stateDir });
+  assert.equal(guidelines.memory.topicCount, 2);
+  assert.equal(guidelines.memory.count, 2);
+  assert.deepEqual(guidelines.memory.topics, ['dead-ends.md', 'host-quirks.md'].map((name, i) => ({
+    name, relPath: '.agents/memory/' + name, path: join(memory, name), lineCount: 3 - i,
+  })));
+  const { all, click, window } = launch(t, { guidelines, stateDir });
   click(localCard);
-  assert.equal(find('.ag-hub-room .ag-hub-decisions').dataset.scope, 'local::repo');
-  assert.deepEqual(all('.ag-hub-dec-card').map(el => el.dataset.cid), ['root']);
-  assert.ok(find('[data-control="kanban"][aria-pressed="true"]'));
-  assert.equal(find('[data-control="map"]').textContent, '轨道图');
-  click('[data-control="map"]');
-  assert.equal(find('.ag-hub-map-wrap svg').dataset.mode, 'chronological');
-  const [input] = requests('project.map.read');
-  assert.equal(input.dirPath, '/repo');
-  assert.deepEqual(input.conversations.map(item => item.cid), ['root']);
-  const observedAt = Date.now();
-  map.resolve({
-    ok: true, coverage: createProjectMapCoverage({ hasGit: true, hasWorktrees: true, observedAt }),
-    nodes: [createProjectMapNode({
-      id: 'worktree:/repo', kind: 'worktree', label: 'main', meta: { branch: 'main', path: '/repo' },
-      evidenceId: 'tree', source: 'git', observedAt,
-    })], edges: [],
+  await settle();
+  const rows = all('.ag-pd-rules-card .ag-pd-doc-group[open] .ag-pd-doc-row');
+  assert.deepEqual(rows.map(row => row.textContent), ['ui-pure-dom.md4 行Safe rendering', 'dead-ends.md3 行', 'host-quirks.md2 行']);
+  const drawer = t.mock.method(window.__agyStudio.settings, 'openDrawer', () => {});
+  for (const row of rows) row.click();
+  assert.equal(drawer.mock.callCount(), 3);
+  for (const call of drawer.mock.calls) {
+    assert.deepEqual(structuredClone(call.arguments), ['working-guidelines', { repoRoot: '/repo' }]);
+  }
+});
+
+test('AC6 local actions reach the native annotation store and scoped Working guidelines', async t => {
+  const calls = [];
+  const { click, window } = launch(t, {
+    sidebarActions: { updateConversationAnnotations: (...args) => calls.push(structuredClone(args)) },
   });
-  await settle();
-  assert.equal(find('.ag-hub-map').dataset.mode, 'git-graph');
-  click('[data-node-id="worktree:/repo"]');
-  assert.match(find('.ag-hub-room-body > .ag-hub-drawer').textContent, /git · tree/);
-  escape();
-  assert.ok(find(localCard));
-  assert.equal(find('.ag-hub-room'), null);
   click(localCard);
-  click('.ag-hub-room-header button');
-  assert.ok(find('.ag-hub-portfolio'));
-  assert.equal(requests('studio.inbox.get').length, 1);
-  escape();
-  assert.equal(find(view), null);
+  click('[data-action="pin"]');
+  await settle();
+  click('[data-action="archive"]');
+  await settle();
+  assert.deepEqual(calls, [['root', { pinned: true }, true], ['root', { archived: true }, true]]);
+  const drawer = t.mock.method(window.__agyStudio.settings, 'openDrawer', () => {});
+  click('.ag-pd-tools button:nth-child(2)');
+  click('.ag-pd-rules-card button');
+  assert.equal(drawer.mock.callCount(), 2);
+  for (const call of drawer.mock.calls) {
+    assert.deepEqual(structuredClone(call.arguments), ['working-guidelines', { repoRoot: '/repo' }]);
+  }
 });
 
 test('W5 linked terminal cards share a room, persist revisions and support undo', async t => {
@@ -202,12 +288,12 @@ test('W5 linked terminal cards share a room, persist revisions and support undo'
   click('.ag-hub-link-popover [data-instance-key="rc~home::repo"]');
   assert.equal(hub().rev, 1);
   assert.deepEqual(hub().groups[0].members, ['local::repo', 'rc~home::repo']);
-  const linked = () => all('.ag-hub-workstations[data-linked="true"]').map(el => el.textContent);
-  assert.deepEqual(linked(), ['↔ 已关联 Home PC', '↔ 已关联 本机']);
+  const linked = () => all('[data-action="unlink"]').map(el => el.textContent);
+  assert.deepEqual(linked(), ['解除关联', '解除关联']);
   assert.deepEqual(all('.ag-hub-card').map(el => el.dataset.logicalId), [hub().groups[0].id, hub().groups[0].id]);
   click('[data-terminal-id="rc~home"] .ag-hub-card');
-  assert.equal(all('.ag-hub-kanban .ag-hub-node-card').length, 2);
-  click('.ag-hub-room-header button');
+  assert.equal(all('.ag-pd-chat-row').length, 2);
+  click('.ag-pd-back');
   click('.ag-hub-menu-toggle');
   assert.equal(find('[data-action="unlink"]').textContent, '解除关联');
   click('[data-action="unlink"]');
@@ -215,9 +301,9 @@ test('W5 linked terminal cards share a room, persist revisions and support undo'
   assert.deepEqual(linked(), []);
   assert.deepEqual(hub().groups, []);
   click('#ag-projects-float-toast button');
-  assert.deepEqual(linked(), ['↔ 已关联 Home PC', '↔ 已关联 本机']);
+  assert.deepEqual(linked(), ['解除关联', '解除关联']);
   assert.deepEqual(requests('studio.prefs.save').map(p => p.projectHub.rev), [1, 2, 3]);
-  assert.equal(requests('studio.inbox.get').length, 1);
+  assert.equal(requests('studio.inbox.get').length, 0);
 });
 
 test('W6 hints prioritize the remote twin, routine edits and bulk classification remain reversible', t => {
@@ -244,55 +330,6 @@ test('W6 hints prioritize the remote twin, routine edits and bulk classification
   assert.equal(hub().rev, 4);
 });
 
-test('W7 inspect-land opens the conversation without invoking a landing operation', async t => {
-  const { click, requests, window } = launch(t, {
-    getInbox: () => inbox(true, { kind: 'landable', cid: 'root', branch: 'feature' }),
-  });
-  await settle();
-  click(localCard + ' .ag-hub-primary');
-  assert.equal(window.location.pathname, '/c/root');
-  assert.equal(requests('git.receipt.land').length, 0);
-});
-
-test('W8 synthesis survives reloads and only explicit Gemini generation receives the session key', async t => {
-  async function configure(ui, provider) {
-    ui.click('.ag-hub-brief-bar button[aria-expanded]');
-    const select = ui.find('.ag-hub-engine-settings select');
-    select.value = provider;
-    select.dispatchEvent(new ui.window.Event('change'));
-    if (provider === 'gemini') ui.find('.ag-hub-engine-settings [type=password]').value = 'session-secret';
-    ui.click('.ag-hub-engine-settings button');
-    await settle();
-  }
-  const first = launch(t);
-  first.click(localCard);
-  await configure(first, 'openai-compatible');
-  assert.deepEqual(first.hub().synthesis, {
-    provider: 'openai-compatible', model: 'deepseek-1214', baseUrl: 'http://127.0.0.1:8000/v1',
-  });
-  const ui = launch(t, { stateDir: first.stateDir });
-  ui.click(localCard);
-  await settle();
-  const calls = () => ui.requests('project.map.synthesize');
-  assert.equal(calls()[0].provider, 'openai-compatible');
-  assert.equal(calls()[0].cacheOnly, true);
-  await configure(ui, 'gemini');
-  assert.equal(ui.hub().synthesis.provider, 'gemini');
-  assert.equal(calls().at(-1).apiKey, undefined);
-  assert.equal(calls().at(-1).baseUrl, undefined);
-  ui.click('.ag-hub-brief-bar > button:first-of-type');
-  await settle();
-  assert.equal(calls().at(-1).force, true);
-  assert.equal(calls().at(-1).apiKey, 'session-secret');
-  assert.doesNotMatch(JSON.stringify(ui.requests('studio.prefs.save')), /apiKey|session-secret/);
-  assert.doesNotMatch(readFileSync(join(ui.stateDir, 'studio-prefs.json'), 'utf8'), /session-secret/);
-  const count = calls().length;
-  await configure(ui, 'disabled');
-  assert.deepEqual(ui.hub().synthesis, DEFAULT_PROJECT_HUB.synthesis);
-  assert.equal(ui.hub().rev, 3);
-  assert.equal(calls().length, count);
-});
-
 test('W9 legacy defaults, secret stripping, endpoint validation and total UTF-8 cap', () => {
   const old = { v: 1, rev: 5, groups: [], categories: [] };
   const validate = synthesis => validateProjectHubPrefs({ ...old, synthesis });
@@ -308,7 +345,146 @@ test('W9 legacy defaults, secret stripping, endpoint validation and total UTF-8 
   assert.equal(validateProjectHubPrefs({ ...old, categories, synthesis: { ...localModel, model: 'x'.repeat(120) } }), null);
 });
 
-test('W10 light and dark layouts share the grid, split canvas and 320px drawer', t => {
+function installModelSelector(doc) {
+  const native = doc.createElement('button');
+  native.dataset.testid = 'model-selector-trigger';
+  const modelOptions = [
+    { label: 'Gemini 4 Neon (Medium)', value: 1 }, { label: 'Gemini 4 Neon (High)', value: 2 },
+    { label: 'Gemini 4 Argon (Medium)', value: 3 },
+  ];
+  const api = { modelOptions, selectedModel: modelOptions[1], setSelectedModel(opt) { api.selectedModel = opt; } };
+  native.__reactFiber$selector = { memoizedProps: { value: api } };
+  doc.body.append(native);
+  return api;
+}
+
+test('Project composer urgently mounts the shared shadow capsule on a visible inline-flex host', t => {
+  const { doc, window, find, click } = launch(t);
+  const api = installModelSelector(doc);
+  api.modelOptions.push({ label: 'Orchestrator (Neon)', value: 4, modelId: 'gemini-pro-orchestrator-neon' });
+  const style = doc.createElement('style');
+  style.textContent = styles;
+  doc.head.append(style);
+  const kernel = window.__agyStudio.kernel;
+  const dirty = t.mock.method(kernel, 'markDirty');
+  click(localCard);
+  assert.ok(dirty.mock.calls.some(({ arguments: [topics, urgent] }) => topics[0] === 'composer' && urgent === true));
+  const right = find('.ag-pd-composer-right');
+  const css = window.getComputedStyle(right);
+  // Flex items blockify inline-flex. Check both the authored declaration and its computed layout.
+  assert.match(styles, /\.ag-pd-composer-right\s*\{[^}]*\bdisplay:\s*inline-flex;/);
+  assert.equal(css.display, 'flex');
+  assert.equal(css.position, 'relative');
+  assert.doesNotMatch(styles, /#ag-pd-model-btn\b/);
+  // jsdom has no layout. Supply only the visible footer's offset parent.
+  Object.defineProperty(right, 'offsetParent', { value: right.parentElement });
+  kernel.flush(true);
+  const trigger = right.querySelector('button[data-ag-pd-model-trigger="true"]');
+  assert.equal(trigger.dataset.agyModelWrap, '1');
+  assert.equal(window.getComputedStyle(trigger).opacity, '0');
+  const shadow = right.querySelector('[data-agy-pd-picker-host="1"]').shadowRoot;
+  assert.ok(shadow.querySelector('button[data-el="modelPicker"] .agy-mp-dot'));
+  assert.ok(shadow.querySelector('.dk-model-options .agy-effort'));
+  assert.equal(shadow.querySelector('.dk-orch-slot').hidden, false);
+  assert.match(shadow.querySelector('button[data-el="modelPicker"]').textContent, /Neon/);
+  assert.equal(window.__agyStudio.getProjectModelSelector(trigger).selectedModel, api.selectedModel);
+  trigger.click();
+  assert.equal(find('#ag-pd-model-menu'), null);
+});
+
+test('Disabled capsule uses the fallback model and effort menu and Escape keeps the room open', t => {
+  const { doc, find, click, escape } = launch(t, { modelEffortPicker: false });
+  const api = installModelSelector(doc);
+  const { modelOptions } = api;
+  click(localCard);
+  const trigger = find('.ag-pd-composer-right #ag-pd-model-btn[data-ag-pd-model-trigger="true"]');
+  assert.ok(trigger.querySelector('.agy-mp-dot'));
+  assert.equal(trigger.style.getPropertyValue('--agy-model-accent'), '#e14d67');
+  assert.equal(trigger.querySelector('.ag-pd-model-name').textContent, 'Neon');
+  assert.equal(trigger.querySelector('.ag-pd-model-effort').textContent, 'High');
+  assert.ok(trigger.querySelector('svg'));
+  trigger.click();
+  click('#ag-pd-model-menu .ag-pd-mm-eff');
+  assert.equal(api.selectedModel, modelOptions[0]);
+  assert.equal(find('.ag-pd-model-effort').textContent, 'Med');
+  trigger.click();
+  click('#ag-pd-model-menu [data-ag-pd-model-family="Gemini 4 Argon"]');
+  assert.equal(api.selectedModel, modelOptions[2]);
+  assert.equal(find('.ag-pd-model-name').textContent, 'Argon');
+  assert.equal(trigger.style.getPropertyValue('--agy-model-accent'), '#7c5ce6');
+  trigger.click();
+  assert.ok(find('#ag-pd-model-menu'));
+  escape();
+  assert.equal(find('#ag-pd-model-menu'), null);
+  assert.equal(find('#ag-pd-model-btn'), trigger);
+  assert.equal(doc.activeElement, trigger);
+});
+
+test('Projects hides the top-right aux bar, preserves sidebar and caption controls on remount, and restores on close and dispose', t => {
+  const { doc, find, window, escape, open } = launch(t);
+  escape();
+  const style = doc.createElement('style');
+  style.textContent = '.flex { display: flex; } .inline-flex { display: inline-flex; }' + styles;
+  doc.head.append(style);
+  doc.body.append(JSDOM.fragment(
+    '<div class="absolute right-0 z-50 flex items-center shrink-0">' +
+      '<div class="relative flex items-center gap-1"><button data-testid="toggle-aux-sidebar"></button></div>' +
+    '</div><div class="absolute left-0 top-0 z-50"><button data-testid="sidebar-toggle"></button></div>'
+  ));
+  const right = find('.absolute.right-0.z-50');
+  const left = find('[data-testid="sidebar-toggle"]').parentElement;
+  const display = el => window.getComputedStyle(el).display;
+  const assertRestored = () => {
+    assert.equal(doc.documentElement.hasAttribute('data-ag-projects-open'), false);
+    assert.equal(find('[data-ag-projects-hidden-aux]'), null);
+    assert.equal(display(right), 'flex');
+    assert.notEqual(display(find('[data-testid="toggle-aux-sidebar"]')), 'none');
+  };
+  assertRestored();
+  open();
+  assert.equal(doc.documentElement.dataset.agProjectsOpen, 'true');
+  assert.equal(right.dataset.agProjectsHiddenAux, '1');
+  assert.equal(display(right), 'none');
+  assert.equal(left.hasAttribute('data-ag-projects-hidden-aux'), false);
+  assert.notEqual(display(left), 'none');
+  escape();
+  assertRestored();
+
+  open();
+  const inner = right.firstElementChild;
+  t.mock.method(right, 'getBoundingClientRect', () => ({ width: 181, height: 40 }));
+  window.__agyStudio.kernel.flush(true);
+  assert.equal(right.hasAttribute('data-ag-projects-hidden-aux'), false);
+  assert.equal(inner.dataset.agProjectsHiddenAux, '1');
+  t.mock.method(inner, 'getBoundingClientRect', () => ({ width: 120, height: 57 }));
+  window.__agyStudio.kernel.flush(true);
+  assert.equal(inner.hasAttribute('data-ag-projects-hidden-aux'), false);
+  assert.equal(inner.firstElementChild.dataset.agProjectsHiddenAux, '1');
+  right.getBoundingClientRect.mock.restore();
+  window.__agyStudio.kernel.flush(true);
+  assert.equal(right.dataset.agProjectsHiddenAux, '1');
+
+  // React remounts the toggle alongside the window controls, leaving the previous host in place.
+  right.replaceChildren();
+  doc.body.append(JSDOM.fragment(
+    '<div class="absolute right-0 z-50 flex"><button data-testid="window-control-close"></button>' +
+      '<button class="inline-flex" data-testid="toggle-aux-sidebar"></button></div>'
+  ));
+  window.__agyStudio.kernel.flush(true);
+  const caption = find('[data-testid="window-control-close"]');
+  const aux = find('[data-testid="toggle-aux-sidebar"]');
+  assert.equal(right.hasAttribute('data-ag-projects-hidden-aux'), false);
+  assert.equal(display(right), 'flex');
+  assert.equal(caption.parentElement.hasAttribute('data-ag-projects-hidden-aux'), false);
+  assert.equal(display(caption.parentElement), 'flex');
+  assert.notEqual(display(caption), 'none');
+  assert.equal(aux.dataset.agProjectsHiddenAux, '1');
+  assert.equal(display(aux), 'none');
+  window.__agyStudio.dispose();
+  assertRestored();
+});
+
+test('W10 light and dark layouts share the workbench grid and compact rows', t => {
   const { doc, find, window, click } = launch(t, { summaries: {
     root: { ...chat('Build'), annotations: { markedAsUnread: true } },
     child: { ...chat('Worker'), parentConversationId: 'root' },
@@ -318,46 +494,119 @@ test('W10 light and dark layouts share the grid, split canvas and 320px drawer',
   style.textContent = styles;
   doc.head.append(style);
   const computed = selector => window.getComputedStyle(find(selector));
+  assert.doesNotMatch(styles, /\.ag-proj-body\s*\{[^}]*container-type:\s*inline-size/);
+  assert.match(styles, /@media \(max-width: 900px\)\s*\{\s*#ag-claude-projects-view \.ag-pd-columns\s*\{\s*grid-template-columns: 1fr;/);
+  assert.doesNotMatch(styles, /\.ag-pd-chat-actions\s*\{[^}]*\bwidth:\s*0\b/);
+  assert.match(styles, /\.ag-pd-chat-row\[data-editable="true"\]:is\(:hover, :focus-within\) \.ag-pd-chat-actions\s*\{\s*opacity: 1; pointer-events: auto;\s*\}/);
+  assert.match(styles, /\.ag-pd-chat-row\[data-editable="true"\]:is\(:hover, :focus-within\) \.ag-pd-chat-meta\s*\{\s*opacity: 0; pointer-events: none;\s*\}/);
+  assert.match(styles, /@media \(max-width: 900px\)[\s\S]*?\.ag-pd-side\s*\{\s*position: static; max-height: none; max-width: none; overflow: visible; overscroll-behavior: auto;/);
+  assert.doesNotMatch(styles, /\.ag-pd-side\s*\{[^}]*scrollbar-gutter:\s*stable/);
   for (const theme of ['light', 'dark']) {
     doc.documentElement.dataset.agThemeMode = theme;
     assert.equal(computed('.ag-hub-grid').display, 'grid');
     assert.equal(computed('.ag-hub-grid').gap, '14px');
-    assert.equal(computed('.ag-hub-dec-filters [aria-pressed="true"]').fontVariantNumeric, 'tabular-nums');
-    assert.ok(find('.ag-hub-dec-card[data-kind="report"]'));
-    assert.equal(find('.ag-hub-card').style.height, '9rem');
+    assert.equal(computed('.ag-proj-card').display, 'grid');
+    assert.equal(computed('.ag-hub-dec-grid').display, 'grid');
+    assert.equal(find('.ag-hub-dec-filters'), null);
     click(localCard);
-    assert.equal(computed('.ag-hub-kanban').display, 'grid');
-    assert.equal(computed('.ag-hub-node-card').height, '88px');
-    click('[data-node-id="conversation:root"]');
-    assert.equal(computed('.ag-hub-room-body').display, 'flex');
-    assert.equal(computed('.ag-hub-map-wrap').overflow, 'auto');
-    assert.equal(computed('.ag-hub-drawer').flexBasis, '320px');
-    click('[data-control="map"]');
-    click('[data-control="day"]');
-    const selected = find('.ag-hub-node-card[data-selected="true"]');
-    selected.dispatchEvent(new window.Event('pointerenter'));
-    assert.equal(Number(computed('.ag-hub-node-card[data-dim]').opacity), .32);
-    assert.equal(Number(computed('path[data-dim]').opacity), .16);
-    assert.equal(computed('path[data-highlight]').opacity, '1');
-    selected.dispatchEvent(new window.Event('pointerleave'));
-    assert.equal(find('.ag-hub-flow-canvas [data-dim]'), null);
-    click('.ag-hub-room-header button');
+    assert.equal(computed('.ag-proj-shell').width, '100%');
+    assert.equal(computed('.ag-proj-shell').padding, '0px');
+    assert.equal(computed('.ag-proj-body').padding, '0px');
+    assert.equal(computed('.ag-proj-body').overflowY, 'auto');
+    assert.equal(computed('.ag-pd-header').display, 'flex');
+    assert.equal(computed('.ag-hub-room').maxWidth, 'none');
+    assert.equal(computed('.ag-hub-room').paddingRight, '14px');
+    assert.equal(computed('.ag-pd-columns').display, 'grid');
+    assert.equal(computed('.ag-pd-columns').gridTemplateColumns, 'minmax(0px, 1fr) minmax(300px, 344px)');
+    assert.equal(computed('.ag-pd-columns').gap, '24px');
+    assert.equal(computed('.ag-pd-main').gap, '18px');
+    assert.equal(computed('.ag-pd-main').maxWidth, '860px');
+    assert.equal(computed('.ag-pd-side').gap, '14px');
+    assert.equal(computed('.ag-pd-side').position, 'sticky');
+    assert.equal(computed('.ag-pd-side').overflowY, 'auto');
+    assert.equal(computed('.ag-pd-side').maxWidth, '344px');
+    assert.notEqual(computed('.ag-pd-side').scrollbarGutter, 'stable');
+    assert.equal(computed('.ag-pd-env-card').borderRadius, '12px');
+    assert.equal(computed('.ag-pd-rules-card').borderRadius, '12px');
+    assert.equal(computed('.ag-pd-chat-usage').fontVariantNumeric, 'tabular-nums');
+    assert.equal(computed('.ag-pd-chat-row').display, 'flex');
+    assert.equal(computed('.ag-pd-chat-row').position, 'relative');
+    assert.match(styles, /\.ag-pd-chat-meta\s*\{[^}]*\bdisplay:\s*inline-flex;/);
+    assert.equal(computed('.ag-pd-chat-meta').display, 'flex');
+    assert.equal(computed('.ag-pd-chat-meta').marginInlineStart, 'auto');
+    assert.equal(computed('.ag-pd-chat-meta').justifyContent, 'flex-end');
+    assert.equal(computed('.ag-pd-chat-actions').position, 'absolute');
+    assert.equal(computed('.ag-pd-chat-actions').insetInlineEnd, '8px');
+    assert.equal(computed('.ag-pd-chat-actions').pointerEvents, 'none');
+    assert.equal(computed('.ag-pd-chat-row').minHeight, '34px');
+    assert.equal(computed('.ag-pd-chat-row').padding, '6px 10px');
+    assert.equal(computed('.ag-pd-rows').flexDirection, 'column');
+    assert.equal(computed('.ag-pd-title').fontSize, '13.5px');
+    assert.equal(computed('.ag-pd-chat-actions').whiteSpace, 'nowrap');
+    assert.equal(computed('.ag-pd-chat-actions button').fontSize, '11.5px');
+    assert.equal(doc.querySelectorAll('.ag-pd-chat-row').length, 2);
+    click('.ag-pd-back');
   }
 });
 
-test('W11 overflow exposes unbound local worktrees for read-only inspection', async t => {
-  const approvals = Array.from({ length: 5 }, (_, i) => ({ id: 'a' + i, kind: 'approval', cid: 'c' + i }));
-  const { requests, click, all } = launch(t, {
-    getInbox: () => inbox(true, ...approvals, {
-      kind: 'landable', projectId: 'repo', branch: 'feature', worktreePath: '/repo-wt', summary: 'Ready',
-    }),
-  });
+test('SNR1 stale unread remains in manual chats without a report card', t => {
+  const { find, click } = launch(t, { summaries: {
+    root: { ...chat('Old report'), lastModifiedTime: nowSec - 16 * 86400, annotations: { markedAsUnread: true } },
+  } });
+  assert.ok(find('.ag-proj-nav-report-dot').hidden);
+  assert.equal(find('.ag-hub-dec-card'), null);
+  click(localCard);
+  assert.equal(find('.ag-hub-dec-card'), null);
+  assert.ok(find('.ag-pd-chat-row[data-cid="root"]'));
+});
+
+test('SNR4 report dismissals survive reload and a newer report resurfaces', async t => {
+  const report = { ...chat('Ready'), lastModifiedTime: nowSec - 60, annotations: { markedAsUnread: true } };
+  const options = { summaries: { root: report } };
+  const ui = launch(t, options);
   await settle();
-  assert.equal(all('.ag-hub-dec-card').length, 5);
-  click('.ag-hub-more');
-  click('.ag-hub-overflow button');
-  assert.deepEqual(requests('git.landingStatus.get'), [{
-    dirPath: '/repo', repoRoot: '/repo', worktreePath: '/repo-wt', force: true,
-  }]);
-  assert.equal(requests('git.receipt.land').length, 0);
+  assert.equal(ui.find('.ag-hub-dec-dismiss').textContent, '知道了');
+  ui.click('.ag-hub-dec-dismiss');
+  assert.equal(ui.find('.ag-hub-decisions'), null);
+  assert.ok(ui.find(view));
+  assert.equal(ui.window.location.pathname, '/');
+  const savedDismissals = ui.window.localStorage.getItem(dismissalStore);
+  const saved = JSON.parse(savedDismissals);
+  assert.deepEqual(Object.keys(saved).sort(), ['report:root:' + report.lastModifiedTime]);
+  assert.ok(Object.values(saved).every(value => Number.isFinite(value) && value <= Date.now()));
+  const reload = launch(t, { ...options, savedDismissals });
+  await settle();
+  assert.equal(reload.find('.ag-hub-dec-card'), null);
+  reload.click(localCard);
+  assert.equal(reload.find('.ag-hub-dec-card'), null);
+  assert.ok(reload.find('.ag-pd-chat-row[data-cid="root"]'));
+  reload.state.trajectorySummaries.summaries = { root: { ...report, lastModifiedTime: nowSec } };
+  reload.window.__agyStudio.kernel.flush(true);
+  await settle();
+  reload.click('.ag-pd-back');
+  assert.deepEqual(reload.all('.ag-hub-dec-card').map(c => c.dataset.kind), ['report']);
+  reload.click('.ag-hub-dec-dismiss');
+  assert.equal(reload.find('.ag-hub-dec-card'), null);
+});
+
+test('SNR4 storage drops expired dismissals and retains the newest 200 keys', t => {
+  const now = Date.now();
+  const saved = Object.fromEntries(Array.from({ length: 201 }, (_, i) => ['review:' + i, now - 1000 + i]));
+  saved['landable:expired'] = now - 7 * 86400000 - 1;
+  const { window, click } = launch(t, {
+    savedDismissals: JSON.stringify(saved),
+    summaries: { root: { ...chat('Report'), annotations: { markedAsUnread: true } } },
+  });
+  const readSaved = () => JSON.parse(window.localStorage.getItem(dismissalStore));
+  assert.equal(Object.keys(readSaved()).length, 200);
+  assert.equal(readSaved()['review:0'], undefined);
+  assert.equal(readSaved()['landable:expired'], undefined);
+  click('.ag-hub-dec-dismiss');
+  assert.equal(Object.keys(readSaved()).length, 200);
+  assert.equal(readSaved()['review:1'], undefined);
+  assert.ok(readSaved()['report:root:' + nowSec] >= now);
+  const expired = launch(t, { savedDismissals: JSON.stringify({ ['report:root:' + nowSec]: now - 8 * 86400000 }),
+    summaries: { root: { ...chat('Report'), annotations: { markedAsUnread: true } } } });
+  assert.ok(expired.find('.ag-hub-dec-card[data-kind="report"]'));
+  assert.equal(expired.window.localStorage.getItem(dismissalStore), '{}');
 });

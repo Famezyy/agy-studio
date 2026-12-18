@@ -1,16 +1,15 @@
-/** Coordinates native project navigation, the command center and conversation chrome. */
+/** Coordinates native project navigation, the Cockpit and conversation chrome. */
 import {
-  elementById, eventGroup, findOne, h, nearest, pageElement, pageElements, setAttr, stopEvent,
+  elementById, eventGroup, findAll, findOne, h, nearest, pageElement, pageElements, rectOf, setAttr, stopEvent,
   ATTR_ACTIVE, ATTR_AG_I18N_IGNORE, ATTR_MAGA_OWN, EVENT_PROJECTS_RENDERED, SEL_AUTOMATIONS_BUTTON,
-  SEL_SIDEBAR_ADD_PROJECT_BUTTON, UI_AG_CLAUDE_PROJECTS_NAV_BTN, UI_AG_CLAUDE_PROJECTS_VIEW,
+  SEL_BUTTON_TOGGLE_AUX_SIDEBAR, SEL_SIDEBAR_ADD_PROJECT_BUTTON, UI_AG_CLAUDE_PROJECTS_NAV_BTN, UI_AG_CLAUDE_PROJECTS_VIEW,
 } from '../../core/dom.mjs';
-import { providerValues, summariesOf, summaryEntries, trimText, visitHostFibers } from '../../core/env.mjs';
-import { normalizeSummaryItem } from '../remote-tap-helpers.mjs';
+import { providerValues, summariesOf, trimText, visitHostFibers } from '../../core/env.mjs';
 import { findAgentHandleSubmit } from '../../core/composer-dom.mjs';
 import { messageChunk } from '../../core/runtime-ctx.mjs';
 import { dispatchWindowCustomEvent, rpcReady } from '../../core/ui-helpers.mjs';
 import { desktopRpc } from '../../../studio/shared/rpc-client.mjs';
-import { isCoreProjectChat } from '../../../studio/shared/project-hub-classifier.mjs';
+import { isCoreProjectChat, isFreshReportChat } from '../../../studio/shared/project-hub-classifier.mjs';
 import { createOverlayLayout, syncWinTopBarCssVar } from './chrome-geometry.mjs';
 import { createProjectSharedContext } from './shared.mjs';
 import { createProjectNativeStore } from './native-store.mjs';
@@ -23,22 +22,7 @@ import { createHandoffLaunchHelper } from './handoff-launch.mjs';
 const owned = { [ATTR_MAGA_OWN]: '1', [ATTR_AG_I18N_IGNORE]: '1' };
 const toastId = 'ag-projects-float-toast';
 
-function inboxPayload(summaries, snapshot) {
-  if (!summaries) return {};
-  const parents = new Map(snapshot.parentEdges.map(edge => [edge.childId, edge.parentId]));
-  const online = new Set(snapshot.machines.filter(m => m.online).map(m => m.hostId));
-  const liveConversations = [];
-  for (const [cid, summary] of summaryEntries(summaries)) {
-    if (!summary || summary.archived || summary.annotations?.archived || summary.offlineRemoteControlCache) continue;
-    const chat = normalizeSummaryItem(cid, summary);
-    if (chat.isRemote && !online.has(chat.remoteHostId)) continue;
-    chat.parentConversationId ||= parents.get(cid) || '';
-    liveConversations.push(chat);
-  }
-  return { liveConversations };
-}
-
-export function createProjectsModule(rt, modelApi) {
+export function createProjectsModule(rt, modelApi = rt.modelApi) {
   const ctx = createProjectSharedContext(rt, modelApi);
   const { FEAT, L, rtState, pState, pHooks, later, frame, activeReactFiber, getActiveCascadeId, setLeafText } = ctx;
   const {
@@ -48,10 +32,19 @@ export function createProjectsModule(rt, modelApi) {
   const overlay = createOverlayLayout(rtState, pState);
   const worktreeUi = createWorktreeUiController(ctx);
   const workspace = createProjectWorkspaceUi(ctx, {
-    openConversationFromProject, startNewChatInProject, openProjectActionMenu, formatProjectTimeAgo,
-    triggerNativeNewProject, closeProjectsView, showProjectsFloatingNotice, inspectLanding,
+    openConversationFromProject, startNewChatInProject, openProjectActionMenu, formatProjectTimeAgo, formatShortHomePath,
+    triggerNativeNewProject, closeProjectsView, showProjectsFloatingNotice, notifyViewChange,
     studioPrefs: () => rt.studioPrefs,
-    getInbox: (summaries, snapshot) => desktopRpc.studio.inbox.get(inboxPayload(summaries, snapshot)),
+    onOpenDir: openProjectInstructionsModal,
+    onOpenGuidelines(project) {
+      if (!project?.dirPath || isReadOnlyProject(project)) return;
+      rt.settings.openDrawer('working-guidelines', { repoRoot: project.dirPath });
+    },
+    async onMutateChat(cid, patch) {
+      const ok = await ctx.mutateRecentConversationAnnotation(cid, patch, ctx.findSidebarBindings());
+      if (ok) refreshProjectsViewIfOpen();
+      else showProjectsFloatingNotice(L('无法更新对话', 'Could not update chat'));
+    },
   });
   const convTopbar = createConvProjectTopbar({
     ...ctx, decodeFileUriToPath, formatShortHomePath, resolveProjectsStoreAndBindings, collectNativeProjects,
@@ -64,7 +57,7 @@ export function createProjectsModule(rt, modelApi) {
     decodeFileUriToPath, resolveProjectsStoreAndBindings, collectNativeProjects, startNewChatInProject, openConversationFromProject,
   });
 
-  let locationSource, retryAt = 0, openedPath, floatTimer, waiting = 0, hasReport = false;
+  let locationSource, retryAt = 0, openedPath, floatTimer, waiting = 0, latestReport;
   let observed = new Map(), lastActivity, lastHub;
   function isLocationList(value) {
     return Array.isArray(value) && value.some(loc => loc && typeof loc.id === 'string' && /^(local|rc~.+)$/.test(loc.id));
@@ -120,7 +113,8 @@ export function createProjectsModule(rt, modelApi) {
     setLeafText(badge, waiting ? String(waiting) : '');
     setAttr(badge, 'hidden', waiting ? null : '');
     const dot = findOne(btn, '.ag-proj-nav-report-dot');
-    setAttr(dot, 'hidden', !waiting && hasReport ? null : '');
+    // A cached projection can outlive the last eligible report.
+    setAttr(dot, 'hidden', !waiting && isFreshReportChat(latestReport) ? null : '');
     setAttr(dot, 'title', L('项目有新汇报', 'Unread project reports'));
   }
 
@@ -130,7 +124,8 @@ export function createProjectsModule(rt, modelApi) {
     lastActivity = snapshot;
     const online = new Map(), next = new Map();
     waiting = 0;
-    hasReport = false;
+    latestReport = null;
+    const nowSec = Date.now() / 1000;
     for (const machine of snapshot.machines) {
       if (!machine.online) continue;
       online.set(machine.hostId, machine);
@@ -144,8 +139,8 @@ export function createProjectsModule(rt, modelApi) {
         const machine = online.get(chat.remoteHostId);
         if (!machine || chat.offlineCache) continue;
         if (kind === 'unread') {
-          if (!isCoreProjectChat(chat, snapshot, hub)) continue;
-          hasReport = true;
+          if (!isFreshReportChat(chat, nowSec) || !isCoreProjectChat(chat, snapshot, hub)) continue;
+          if (!latestReport || chat.lastSec > latestReport.lastSec) latestReport = chat;
         }
         if (machine.isLocal) continue;
         const key = kind + ':' + chat.id;
@@ -176,7 +171,7 @@ export function createProjectsModule(rt, modelApi) {
     const snapshot = workspace.read(state, locations, force);
     updateSentinel(snapshot, native?.controls, Boolean(summariesOf(state)));
     updateNav();
-    if (rtState.projectsViewOpen) workspace.refresh(force);
+    if (rtState.projectsViewOpen) workspace.refresh();
     return snapshot;
   }
 
@@ -235,22 +230,6 @@ export function createProjectsModule(rt, modelApi) {
     const { bindings } = resolveProjectsStoreAndBindings();
     closeProjectsView();
     if (cid) ctx.navigateSidebarConversation(cid, bindings);
-  }
-
-  // Unbound CLI worktrees have no conversation to jump to. Inspect only a
-  // local project from the projection and leave landing to the worktree UI.
-  async function inspectLanding(item, project) {
-    const dirPath = project?.dirPath;
-    const failed = L('无法读取合并状态', 'Landing status unavailable');
-    if (!dirPath || isReadOnlyProject(project) || item.readOnly || !item.worktreePath || !rpcReady()) {
-      return showProjectsFloatingNotice(failed);
-    }
-    const status = await desktopRpc.git.landingStatus.get({
-      dirPath, repoRoot: dirPath, worktreePath: item.worktreePath, force: true,
-    });
-    if (!rtState.projectsViewOpen) return;
-    const label = status?.canLand ? L('可合入', 'Ready to merge') : L('需处理', 'Needs attention');
-    showProjectsFloatingNotice(status?.ok ? [item.branch, label, item.summary].filter(Boolean).join(' · ') : failed);
   }
 
   // Handoff supplies its guard and completion callback in the sixth argument.
@@ -322,7 +301,38 @@ export function createProjectsModule(rt, modelApi) {
 
   function notifyViewChange() {
     dispatchWindowCustomEvent(EVENT_PROJECTS_RENDERED);
-    rt.scheduleSync?.(['composer'], false);
+    rt.scheduleSync?.(['composer'], rtState.projectsViewOpen);
+  }
+
+  const ATTR_HIDDEN_AUX = 'data-ag-projects-hidden-aux';
+  function isSafeAuxContainer(el, maxW, maxH) {
+    if (!el || el === document.body || el === document.documentElement) return false;
+    if (findOne(el, '[data-testid="sidebar-toggle"], [data-testid="aux-pane-split"], [data-testid^="window-control"], ' +
+      '[aria-label*="Minimize" i], [aria-label*="Maximize" i], [aria-label*="Close" i], ' +
+      '[aria-label*="最小化"], [aria-label*="最大化"], [aria-label*="关闭窗口"]')) return false;
+    const r = rectOf(el);
+    return r.width <= maxW && r.height <= maxH;
+  }
+
+  function findTopRightAuxControlHost() {
+    const btn = pageElement(SEL_BUTTON_TOGGLE_AUX_SIDEBAR);
+    const parent = btn?.parentElement;
+    let el = parent;
+    for (let i = 0; el && i < 3; i++, el = el.parentElement) {
+      if (el.classList.contains('absolute') && el.classList.contains('right-0') &&
+        el.classList.contains('z-50') && isSafeAuxContainer(el, 180, 64)) return el;
+    }
+    if (parent && findAll(parent, 'button').length <= 3 && isSafeAuxContainer(parent, 140, 56)) return parent;
+    return btn;
+  }
+
+  function syncTopRightAuxControlsHidden(hidden) {
+    setAttr(document.documentElement, 'data-ag-projects-open', hidden ? 'true' : null);
+    const target = hidden ? findTopRightAuxControlHost() : null;
+    for (const el of pageElements(`[${ATTR_HIDDEN_AUX}="1"]`)) {
+      if (el !== target) setAttr(el, ATTR_HIDDEN_AUX, null);
+    }
+    if (target) setAttr(target, ATTR_HIDDEN_AUX, '1');
   }
 
   function closeProjectsView({ forceCloseAllModals = false } = {}) {
@@ -331,6 +341,7 @@ export function createProjectsModule(rt, modelApi) {
     workspace.reset();
     if (!rtState.projectsViewOpen) return;
     rtState.projectsViewOpen = false;
+    syncTopRightAuxControlsHidden(false);
     setAttr(pState.projectsViewEl, 'data-open', false);
     pState.projectsViewEl?.remove();
     pState.projectsViewEl = null;
@@ -340,9 +351,9 @@ export function createProjectsModule(rt, modelApi) {
   }
 
   function openProjectsView(projectId) {
-    workspace.reset();
     closeProjectActionMenu();
     rtState.projectsViewOpen = true;
+    syncTopRightAuxControlsHidden(true);
     openedPath = window.location.pathname;
     convTopbar.teardown();
     const root = pState.projectsViewEl ??= h('section', { id: UI_AG_CLAUDE_PROJECTS_VIEW, ...owned });
@@ -354,7 +365,6 @@ export function createProjectsModule(rt, modelApi) {
     workspace.mount(root, projectId);
     syncProjectActivity(undefined, undefined, true);
     ctx.scheduleSidebarSync?.();
-    notifyViewChange();
   }
 
   function onEscape(e) {
@@ -414,6 +424,7 @@ export function createProjectsModule(rt, modelApi) {
       if (nav.previousElementSibling !== auto) auto.insertAdjacentElement('afterend', nav);
     }
     if (rtState.projectsViewOpen) {
+      syncTopRightAuxControlsHidden(true);
       overlay.ensureProjectsSidebarObserver();
       overlay.positionProjectsOverlay();
     }
@@ -432,6 +443,7 @@ export function createProjectsModule(rt, modelApi) {
   }
 
   function teardownProjectsWorkspace(opts = {}) {
+    if (!rtState.projectsViewOpen) syncTopRightAuxControlsHidden(false);
     closeProjectsView(opts);
     convTopbar.teardown();
     worktreeUi.teardown();

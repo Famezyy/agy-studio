@@ -60,6 +60,26 @@ export function sameConversationMachine(a, b) {
   return !isRemoteProjectId(a) && !isRemoteProjectId(b);
 }
 
+export function isAgentOrHiddenSummary(id, sum) {
+  const meta = sum.trajectoryMetadata;
+  const root = meta?.rootConversationId || sum.rootConversationId;
+  return Boolean(sum.parentId ||
+    sum.agentInitiated || sum.isAgentInitiated || sum.sourceMetadata?.agentInitiated ||
+    meta?.agentInitiated || meta?.isAgentInitiated || meta?.sourceMetadata?.agentInitiated ||
+    sum.sourceMetadata?.hideFromConversationList || meta?.hideFromConversationList || sum.isSubagent || sum.subagentSpec || sum.agentScript ||
+    sum.hideFromConversationList || sum.isBattleModeFork || Number(sum.nestingDepth) > 0 ||
+    meta?.subagentSpec || meta?.agentScript || meta?.sourceMetadata?.hideFromConversationList ||
+    meta?.isBattleModeFork || Number(meta?.nestingDepth) > 0 ||
+    (root && root !== id && sameConversationMachine(id, root)) || [21, 22, 23].includes(sum.trajectoryType));
+}
+
+export function isManualChat(chat) {
+  const id = chat?.cid || chat?.id;
+  return Boolean(id && !chat.archived && !chat.annotations?.archived && !chat.offlineCache &&
+    chat.statusKind !== 'offline' && !chat.parentConversationId && !chat.trajectoryMetadata?.parentConversationId &&
+    !isAgentOrHiddenSummary(id, chat));
+}
+
 const indexKeys = value => value instanceof Map ? value.keys() : normalizeIndexKeys(value);
 const normDir = path => trimText(path).replace(/\\/g, '/').replace(/\/+$/, '');
 
@@ -89,14 +109,16 @@ function projectLookup(projects, byProject) {
       if (project && !indexed.has(cid)) indexed.set(cid, project);
     }
   }
-  return (cid, sum, host) => {
+  function lookup(cid, sum, host) {
     const project = resolveId(sum.projectId, host) || resolveId(sum.trajectoryMetadata?.projectId, host) || indexed.get(cid);
     if (project || host) return project;
-    for (const uri of conversationWorkspaceUris(sum)) {
+    for (const uri of [sum.workspaceUri, sum.trajectoryMetadata?.workspaceUri,
+      ...asList(sum.workspaceUris), ...conversationWorkspaceUris(sum)]) {
       const match = byDir.get(normDir(decodeFileUri(uri)));
       if (match) return match;
     }
-  };
+  }
+  return { lookup, indexed };
 }
 
 // A child has at most one parent. Follow each edge once, cutting the back edge of any cycle.
@@ -112,7 +134,7 @@ function linkChildren(nodes, byParent) {
     }
   }
   for (const node of nodes.values()) {
-    const id = node.sum.trajectoryMetadata?.parentConversationId || node.sum.parentConversationId;
+    const id = node.sum.trajectoryMetadata?.parentConversationId || node.sum.parentConversationId || node.sum.parentId;
     if (id && sameConversationMachine(node.id, id)) {
       node.parent = nodes.get(id);
       node.orphan = !node.parent;
@@ -143,7 +165,7 @@ export function buildSummariesProjectIndex(state, projects, {
   machineFor = null,
 } = {}) {
   const indexes = indexesOf(state);
-  const lookup = projectLookup(projects, indexes?.byProject);
+  const { lookup, indexed } = projectLookup(projects, indexes?.byProject);
   const pinned = new Set(indexKeys(indexes?.pinned));
   const nodes = new Map(), chatsByProject = new Map(), standaloneChats = [];
   const parentEdges = [], childNodes = [];
@@ -152,15 +174,33 @@ export function buildSummariesProjectIndex(state, projects, {
     activeDesktopCid: activeCid, windowFocused, localLastViewedTimes: viewed instanceof Map ? Object.fromEntries(viewed) : viewed,
   };
   for (const [id, sum] of summaryEntries(summariesOf(state))) {
-    if (!id || !sum || sum.archived || sum.annotations?.archived) continue;
+    if (!id || !sum) continue;
+    const archived = sum.archived || sum.annotations?.archived;
     const host = parseRemoteConversationRef(id)?.hostId || (isRemoteProjectId(id) ? 'unknown' : '');
-    const machine = machineFor?.(host);
+    const machine = !archived && machineFor?.(host);
     const offlineCache = Boolean(sum.offlineRemoteControlCache || (host && machine?.availability === 'offline'));
-    nodes.set(id, { id, sum, host, offlineCache });
+    const project = !host || isRemoteConversationRef(id) ? lookup(id, sum, host) : null;
+    nodes.set(id, { id, sum, host, offlineCache, archived, project });
   }
-  for (const node of linkChildren(nodes, indexes?.byParent)) {
+  // Archived conversations may survive only in the native project index.
+  for (const [id, project] of indexed) {
+    if (!nodes.has(id)) nodes.set(id, {
+      id, project, sum: {}, archived: true, host: parseRemoteConversationRef(id)?.hostId || '',
+    });
+  }
+  // Attribute history before filtering the visible roots. Parents precede their
+  // descendants in this pass, so even an archived tree needs only one walk.
+  const orderedNodes = linkChildren(nodes, indexes?.byParent);
+  const usageByProject = new Map(projects.map(project => [project, new Set()]));
+  for (let i = orderedNodes.length - 1; i >= 0; i--) {
+    const node = orderedNodes[i];
+    const root = nodes.get(node.sum.trajectoryMetadata?.rootConversationId || node.sum.rootConversationId);
+    node.project ??= node.parent?.project || (root?.host === node.host ? root.project : undefined);
+    usageByProject.get(node.project)?.add(node.id);
+  }
+  for (const node of orderedNodes) {
     const { id, sum, host, offlineCache, parent } = node;
-    if (node.orphan) continue;
+    if (node.archived || parent?.archived || node.orphan || (!parent && isAgentOrHiddenSummary(id, sum))) continue;
     const title = trimText(sum.annotations?.title || sum.summary) || id;
     const lastSec = toEpochSeconds(sum.lastModifiedTime || sum.createdTime);
     const children = node.children || [];
@@ -189,7 +229,7 @@ export function buildSummariesProjectIndex(state, projects, {
     }
     const unread = !offlineCache && !waiting && !running && (cls ? cls.kind === 'unread' :
       isSummaryDesktopUnread(id, sum, { ...readContext, waitingSteps }));
-    const project = !host || isRemoteConversationRef(id) ? lookup(id, sum, host) : null;
+    const project = node.project;
     const subagent = node.childRunning || sum.hasRunningSubagents || sum.hasActiveChildren;
     const chat = {
       id, cid: id, title, lastSec, children, childCount: children.length,
@@ -197,7 +237,7 @@ export function buildSummariesProjectIndex(state, projects, {
       projectName: project?.name || '', remoteHostId: host, isRemote: Boolean(host),
       ...(host ? { readOnly: true, capabilities: { ...REMOTE_READONLY_CAPABILITIES } } : {}),
       pinned: Boolean(sum.annotations?.pinned || pinned.has(id)),
-      waiting, waitingSteps, running, unread, offlineCache,
+      waiting, waitingSteps, running, unread, offlineCache, waitingSubkind: ownWaiting ? cls?.subkind : null,
       runningSubkind: running ? cls?.subkind || (turnActive ? 'orbit' : subagent ? 'subagent' : 'bg-wait') : '',
       runningDetail: running ? cls?.detail || '' : '',
       statusKind: offlineCache ? 'offline' : waiting ? 'pending' : running ? 'running' : unread ? 'unread' : 'idle',
@@ -208,7 +248,7 @@ export function buildSummariesProjectIndex(state, projects, {
       chatsByProject.get(project).push(chat);
     }
   }
-  return { chatsByProject, standaloneChats, parentEdges, childNodes };
+  return { chatsByProject, usageByProject, standaloneChats, parentEdges, childNodes };
 }
 
 const emptyCounts = () => ({ total: 0, waiting: 0, running: 0, unread: 0, idle: 0, offlineCached: 0 });
@@ -319,6 +359,7 @@ export function projectMultideviceState({
   for (const project of projects) {
     project.chats = index.chatsByProject.get(project) || [];
     project.chatCount = project.chats.length;
+    project.usageChatIds = [...index.usageByProject.get(project)];
     for (const chat of project.chats) {
       count(chat);
       if (chat.waiting) project.waitingCount++;

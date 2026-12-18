@@ -231,7 +231,7 @@ test('readProjectWorkspaceStatusAsync & handleProjectRpcRequest return Git commi
   const unsafeRoot = await readProjectWorkspaceStatusAsync('/'); equal(unsafeRoot.ok, false);
 });
 
-test('Command Center filters the queue, resets compact lists and keeps remote projects read-only without local RPC', async () => {
+test('Cockpit filters cards and opens a remote read-only Room without local RPCs', async () => {
   const { fetchProjectWorkspaceStatus } = await import('../../desktop/modules/projects/workspace-ui.mjs');
   const { createProjectsModule } = await import('../../desktop/modules/projects/index.mjs');
   const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'http://127.0.0.1/', pretendToBeVisual: true });
@@ -270,33 +270,28 @@ test('Command Center filters the queue, resets compact lists and keeps remote pr
     }, {});
     mod.openProjectsView();
     const view = d.getElementById('ag-claude-projects-view');
-    const rows = () => Array.from(view.querySelectorAll('[data-ag-chat-id]'), el => el.dataset.agChatId);
     equal(view.dataset.agProjView, 'hub');
-    view.querySelector('[data-view="queue"]').click();
-    equal(view.dataset.agProjView, 'queue');
-    deepEqual(rows().slice(0, 3), ['waiting', 'running', 'unread']);
-    for (const [key, label] of [['waiting', '待处理'], ['running', '运行中'], ['unread', '未读']]) {
-      const pill = view.querySelector('[data-filter="' + key + '"]');
-      equal(pill.textContent, label + '1');
-      pill.click();
-      deepEqual(rows(), [key]);
-    }
-    view.querySelector('[data-filter="all"]').click();
-    view.querySelector('[data-view="machines"]').click();
-    equal(view.dataset.agProjView, 'machines');
-    const local = () => view.querySelector('[data-machine-id="local"] [data-ag-proj-id="proj-maga"]');
-    equal(local().querySelectorAll('[data-ag-chat-id]').length, 4);
-    local().querySelector('.ag-proj-more').click();
-    equal(local().querySelectorAll('[data-ag-chat-id]').length, 5);
-    local().querySelector('.ag-proj-toggle').click();
-    equal(local().querySelectorAll('[data-ag-chat-id]').length, 0);
-    local().querySelector('.ag-proj-toggle').click();
-    equal(local().querySelectorAll('[data-ag-chat-id]').length, 4);
+    equal(view.querySelector('[data-view], .ag-proj-strip'), null);
+    equal(view.querySelector('.ag-hub-dec-card[data-kind="approval"]').dataset.cid, 'waiting');
+    const local = view.querySelector('[data-terminal-id="local"] .ag-hub-card');
+    equal(local.dataset.instanceKey, 'local::proj-maga');
+    match(local.textContent, /需要你 1/);
+    match(view.querySelector('[data-terminal-id="local"] .ag-hub-terminal-head').textContent, /1 运行中/);
+    const search = view.querySelector('#ag-proj-search-input');
+    search.value = 'Remote result';
+    search.dispatchEvent(new w.Event('input'));
+    equal(view.querySelectorAll('.ag-hub-card').length, 1);
+    equal(view.querySelector('.ag-hub-dec-card[data-cid="waiting"]'), null);
+    const remote = view.querySelector('[data-terminal-id="rc~dev"] .ag-hub-card');
+    match(remote.textContent, /🔒/);
+    remote.querySelector('.ag-hub-menu-toggle').click();
+    equal(view.querySelector('.ag-hub-menu [data-action="project"], .ag-hub-menu [data-action="new-chat"]'), null);
     mod.openProjectsView(remoteId);
-    const remote = view.querySelector('[data-machine-id="rc~dev"] [data-ag-proj-id="rc~dev~proj-maga"]');
-    match(remote.textContent, /只读/);
-    equal(remote.querySelector('[data-ag-chat-id]').dataset.agChatId, remoteChat);
-    equal(remote.querySelector('[data-ag-proj-menu], [data-ag-proj-new-chat]'), null);
+    const room = view.querySelector('.ag-hub-room');
+    equal(room.querySelector('h2').textContent, 'Remote');
+    equal(room.querySelector('.ag-ledger-entry').dataset.cid, remoteChat);
+    equal(room.textContent.includes('新建对话'), false);
+    equal(room.textContent.includes('整理主线脉络'), false);
     equal(mod.startNewChatInProjectById(remoteId), false);
     const cache = { projectsWorkspaceStatusMap: {}, projectsWorkspaceBusyDirs: new Set(), pdWorkflowPolicyByProj: {} };
     equal(fetchProjectWorkspaceStatus({ id: remoteId, dirPath: '/tmp/maga' }, cache), null);

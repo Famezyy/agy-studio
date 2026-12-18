@@ -6,13 +6,82 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildUserCustomJs } from '../../studio/build.mjs';
+import { buildSummariesProjectIndex, projectMultideviceState } from '../../desktop/modules/projects/projection.mjs';
 import { waitFor } from '../helpers/wait.mjs';
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 function desktop(html, options) { const dom = new JSDOM(html, options); return { window: dom.window, doc: dom.window.document }; }
 const { code: customJsSrc } = await buildUserCustomJs({ writeToRepo: false });
 
-test('Command Center triage and machine collapse restore the compact project list', () => {
+test('Projects count only manual roots and roll up active children into parent triage', () => {
+  const project = { id: 'demo' };
+  const summaries = {
+    first: { projectId: 'demo', trajectoryMetadata: { rootConversationId: 'first' } },
+    second: { projectId: 'demo' },
+    standalone: { summary: 'Manual' },
+    running: { status: 2, trajectoryMetadata: { parentConversationId: 'first', subagentSpec: {} } },
+    waiting: { waitingSteps: [{ stepIndex: 1 }], trajectoryType: 21, agentScript: 'workflow' },
+  };
+  const signals = [
+    { subagentSpec: {} }, { agentScript: 'run' }, { isSubagent: true }, { hideFromConversationList: true },
+    { trajectoryMetadata: { subagentSpec: {} } }, { trajectoryMetadata: { agentScript: 'run' } },
+    { trajectoryMetadata: { sourceMetadata: { hideFromConversationList: true } } },
+    { trajectoryMetadata: { isBattleModeFork: true } }, { trajectoryMetadata: { nestingDepth: '1' } },
+    { trajectoryMetadata: { rootConversationId: 'other' } }, { parentConversationId: 'missing' },
+    ...[21, 22, 23].map(trajectoryType => ({ trajectoryType })),
+  ];
+  for (const [i, signal] of signals.entries()) {
+    summaries['project' + i] = { ...signal, projectId: 'demo', status: 2 };
+    summaries['outside' + i] = { ...signal, waitingSteps: [{}] };
+  }
+  const state = {
+    sidebarProjects: { projects: [project] },
+    trajectorySummaries: { summaries, indexes: { byParent: { second: ['waiting'] } } },
+  };
+  const index = buildSummariesProjectIndex(state, [project]);
+  const ids = rows => rows.map(row => row.id).sort();
+  assert.deepEqual(ids(index.chatsByProject.get(project)), ['first', 'second']);
+  assert.deepEqual(ids(index.standaloneChats), ['standalone']);
+  assert.deepEqual(ids(index.childNodes), ['running', 'waiting']);
+  assert.deepEqual(index.parentEdges.map(e => [e.parentId, e.childId]).sort(), [['first', 'running'], ['second', 'waiting']]);
+  const result = projectMultideviceState({ state });
+  assert.equal(result.projects[0].chatCount, 2);
+  assert.equal(result.counts.total, 3);
+  assert.deepEqual(ids(result.triage.waiting), ['second']);
+  assert.deepEqual(ids(result.triage.running), ['first']);
+  assert.deepEqual(result.triage.unread, []);
+});
+
+test('AC2 project usage retains archived roots, indexed children, hidden agents and nested workspace history', () => {
+  const state = {
+    sidebarProjects: { projects: [{ id: 'p', folderUris: ['file:///demo'] }, { id: 'empty' }] },
+    trajectorySummaries: {
+      summaries: {
+        visible: { projectId: 'p' },
+        old: { projectId: 'p', annotations: { archived: true } },
+        nested: { trajectoryMetadata: { parentConversationId: 'child' } },
+        child: { parentConversationId: 'old', isSubagent: true },
+        indexed: { waitingSteps: [{}] },
+        hidden: { agentInitiated: true, projectId: 'p' },
+        workspace: { workspaceUri: 'file:///demo', archived: true },
+        other: { workspaceUri: 'file:///elsewhere' },
+      },
+      indexes: { byParent: { visible: ['indexed', 'indexed'] }, byProject: { p: ['old', 'visible', 'indexOnly'] } },
+    },
+  };
+  const [p, empty] = projectMultideviceState({ state }).projects;
+  assert.deepEqual(p.usageChatIds.sort(), ['child', 'hidden', 'indexOnly', 'indexed', 'nested', 'old', 'visible', 'workspace']);
+  assert.deepEqual(empty.usageChatIds, []);
+  assert.deepEqual(p.chats.map(c => c.id), ['visible']);
+  assert.equal(p.chatCount, 1);
+  assert.equal(p.waitingCount, 1);
+  state.trajectorySummaries.summaries.visible.archived = true;
+  const after = projectMultideviceState({ state }).projects[0];
+  assert.equal(after.chatCount, 0);
+  assert.deepEqual(after.usageChatIds.sort(), p.usageChatIds);
+});
+
+test('Cockpit terminal collapse, Room triage and two-step Escape preserve the project list', () => {
   const { window, doc } = desktop('<button data-testid="automations-button"></button><div data-testid="conversation-list-sidebar"></div>',
     { runScripts: 'outside-only', url: 'http://127.0.0.1/', pretendToBeVisual: true });
   const summaries = {
@@ -32,26 +101,27 @@ test('Command Center triage and machine collapse restore the compact project lis
     doc.getElementById('ag-claude-projects-nav-btn').click();
     const view = doc.getElementById('ag-claude-projects-view');
     assert.equal(view.dataset.agProjView, 'hub');
-    assert.deepEqual([...view.querySelectorAll('[data-view]')].map(btn => btn.textContent),
-      ['Cockpit', 'Queue', 'By terminal']);
-    view.querySelector('[data-view="queue"]').click();
-    const chats = () => Array.from(view.querySelectorAll('[data-ag-chat-id]'), el => el.dataset.agChatId);
-    assert.deepEqual(chats(), ['pending', 'running', 'unread', 'pinned', 'idle']);
-    for (const [key, id] of [['waiting', 'pending'], ['running', 'running'], ['unread', 'unread']]) {
-      view.querySelector('[data-filter="' + key + '"]').click();
-      assert.deepEqual(chats(), [id]);
-    }
-    view.querySelector('[data-filter="all"]').click();
-    view.querySelector('[data-view="machines"]').click();
-    const machine = () => view.querySelector('[data-machine-id="local"] > .ag-proj-head .ag-proj-toggle');
-    assert.equal(chats().length, 4);
-    view.querySelector('.ag-proj-more').click();
-    assert.equal(chats().length, 5);
-    machine().click();
-    assert.equal(chats().length, 0);
-    machine().click();
-    assert.deepEqual(chats(), ['pending', 'running', 'unread', 'pinned']);
-    assert.equal(view.querySelector('.ag-proj-more').getAttribute('aria-expanded'), 'false');
+    assert.equal(view.querySelector('[data-view], .ag-proj-strip'), null);
+    assert.equal(view.querySelector('.ag-hub-dec-card').dataset.cid, 'pending');
+    const terminal = view.querySelector('[data-terminal-id="local"]');
+    const toggle = terminal.querySelector('.ag-hub-terminal-head button');
+    const grid = terminal.querySelector('.ag-hub-grid');
+    toggle.click();
+    assert.equal(grid.hidden, true);
+    assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+    toggle.click();
+    assert.equal(grid.hidden, false);
+    grid.querySelector('.ag-hub-card').click();
+    const entries = Array.from(view.querySelectorAll('.ag-pd-chat-row'), el => el.dataset.cid).sort();
+    assert.deepEqual(entries, ['idle', 'pending', 'pinned', 'running', 'unread']);
+    assert.ok(view.querySelector('.ag-pd-chat-row[data-cid="pending"] [data-status="waiting"]'));
+    assert.ok(view.querySelector('.ag-pd-chat-row[data-cid="running"] [data-status="running"]'));
+    const escape = () => doc.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    escape();
+    assert.equal(doc.activeElement, view.querySelector('.ag-hub-card'));
+    assert.equal(view.querySelector('.ag-hub-room'), null);
+    escape();
+    assert.equal(view.isConnected, false);
   } finally { window.__agyStudio?.dispose(); window.close(); }
 });
 
@@ -166,9 +236,9 @@ test('[v2.33 New Project] clicking New project bypasses sidebar multi-item popov
     state.sidebarProjects.projects.push({ id: 'proj-brand-new', name: 'Brand New Case', folderUris: ['file:///tmp/brand-new-case'] });
     notify();
     assert.equal(view.getAttribute('data-open'), 'true');
-    view.querySelector('[data-view="machines"]').click();
-    await waitFor(() => view.querySelector('[data-ag-proj-id="proj-brand-new"]'));
-    assert.match(view.querySelector('[data-ag-proj-id="proj-brand-new"]').textContent, /Brand New Case/);
+    const newCard = () => view.querySelector('.ag-hub-card[data-instance-key="local::proj-brand-new"]');
+    await waitFor(newCard);
+    assert.match(newCard().textContent, /Brand New Case/);
     addBtn.remove();
     dispatched.length = 0; view.querySelector('[data-ag-proj-new]').click();
     assert.deepEqual(dispatched.map(a => a.type), ['newProject/reset', 'newProject/setStep', 'newProject/setIsOpen'], 'dispatches native newProject Redux actions when sidebar button is virtualized out of DOM');
@@ -234,15 +304,21 @@ test('[Projects Menu & Topbar] local projects support rename and confirmed delet
     const view = doc.getElementById('ag-claude-projects-view');
     assert.equal(view.getAttribute('data-sidebar-collapsed'), 'true');
     assert.equal(view.style.getPropertyValue('--ag-proj-topbar-pl'), '224px');
-    view.querySelector('[data-view="machines"]').click();
-    assert.equal(view.querySelectorAll('[data-ag-proj-id]').length, 4);
-    assert.equal(view.querySelector('[data-ag-proj-menu="default-cli-project"]'), null);
-    const remote = view.querySelector('[data-ag-proj-id="rc~dev~proj-uikit"]');
-    assert.equal(remote.querySelector('[data-ag-proj-menu], [data-ag-proj-new-chat]'), null);
+    assert.equal(view.querySelectorAll('.ag-hub-card').length, 4);
+    const card = id => view.querySelector('.ag-hub-card[data-instance-key="local::' + id + '"]');
+    const openMenu = target => {
+      target.querySelector('.ag-hub-menu-toggle').click();
+      return target.parentElement.querySelector('.ag-hub-menu:not([hidden])');
+    };
+    const cliMenu = openMenu(card('default-cli-project'));
+    assert.equal(cliMenu.querySelector('[data-action="project"]'), null);
+    assert.ok(cliMenu.querySelector('[data-action="new-chat"]'));
+    const remote = view.querySelector('[data-terminal-id="rc~dev"] .ag-hub-card');
+    assert.equal(openMenu(remote).querySelector('[data-action="project"], [data-action="new-chat"]'), null);
     assert.equal(window.__agyStudio.startNewChatInProjectById('rc~dev~proj-uikit'), false);
-    view.querySelector('[data-ag-proj-menu="proj-uikit"]').click();
+    openMenu(card('proj-uikit')).querySelector('[data-action="project"]').click();
     const menu = doc.getElementById('ag-project-action-menu');
-    assert.ok(menu);
+    assert.ok(menu.querySelector('[data-ag-pm-act="reveal"]'));
     menu.querySelector('[data-ag-pm-act="rename"]').click();
     assert.equal(doc.getElementById('ag-project-action-menu'), null, 'context menu closed on rename');
     const renameInput = doc.getElementById('ag-pm-rename-input');
@@ -252,8 +328,8 @@ test('[Projects Menu & Topbar] local projects support rename and confirmed delet
     doc.querySelector('[data-ag-pm-rename-save]').click(); await delay(20);
     assert.equal(updatedProjects.length, 1);
     assert.equal(updatedProjects[0].name, '前端组件库（v2）');
-    assert.match(view.querySelector('[data-ag-proj-id="proj-uikit"]').textContent, /前端组件库（v2）/);
-    view.querySelector('[data-ag-proj-menu="proj-folderless"]').click();
+    assert.match(card('proj-uikit').textContent, /前端组件库（v2）/);
+    openMenu(card('proj-folderless')).querySelector('[data-action="project"]').click();
     const deleteMenu = doc.getElementById('ag-project-action-menu');
     assert.ok(deleteMenu, 'folderless project ⋯ button opened #ag-project-action-menu');
     deleteMenu.querySelector('[data-ag-pm-act="delete"]').click();
@@ -261,8 +337,8 @@ test('[Projects Menu & Topbar] local projects support rename and confirmed delet
     assert.equal(deletedIds.length, 0, 'does not delete on first click');
     deleteMenu.querySelector('[data-ag-pm-act="delete"]').click(); await delay(20);
     assert.deepEqual(deletedIds, ['proj-folderless'], 'second click invokes projectManagementService.deleteProject');
-    assert.equal(view.dataset.agProjView, 'machines');
-    assert.equal(view.querySelector('[data-ag-proj-id="proj-folderless"]'), null, 'deleted project removed immediately');
+    assert.equal(view.dataset.agProjView, 'hub');
+    assert.equal(card('proj-folderless'), null, 'deleted project removed immediately');
     assert.equal(mockRouter.state.location.search.project, undefined, 'active URL search.project cleared when deleted');
   } finally { window.close(); }
 });

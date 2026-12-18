@@ -36,12 +36,6 @@ function listContexts(payload) {
 defineRpc('project.context.list', { handler: listContexts });
 defineRpc('project.context.read', { handler: ({ dirPath }) => readProjectContext(dirPath) });
 defineRpc('project.context.save', { handler: (payload) => saveProjectContext(payload) });
-defineRpc('project.map.read', {
-  handler: async ({ dirPath, conversations }) => {
-    const { readProjectMap } = await import('../../services/project-map.mjs');
-    return readProjectMap({ dirPath, conversations });
-  },
-});
 defineRpc('project.workspace.read', {
   handler: ({ dirPath, force, worktreePath }) => readProjectWorkspaceStatusAsync(dirPath, {
     force: Boolean(force),
@@ -50,11 +44,6 @@ defineRpc('project.workspace.read', {
 });
 defineRpc('project.task.save', { handler: (payload) => saveProjectScheduledTask(payload) });
 defineRpc('project.task.delete', { handler: (payload) => deleteProjectScheduledTask(payload) });
-
-defineLazyService(
-  ['project.map.synthesize'],
-  () => import('../../services/project-map-synthesis.mjs'), 'handleProjectMapSynthesisRpc'
-);
 
 defineLazyService(
   ['project.suggestions.get', 'project.suggestionsConfig.get', 'project.suggestionsConfig.save', 'project.suggestionsConfig.test'],

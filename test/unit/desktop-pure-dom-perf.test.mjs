@@ -13,9 +13,9 @@ function setupDom(t, { window }) {
 }
 
 test('desktop pure-dom: inline-undo, workspace-ui, customizations & settings-host render safely via Pure-DOM', async t => {
-  const [{ createInlineUndoModule }, { createProjectWorkspaceUi }, { createCustomizationsModule }, { createSettingsHostModule }, { strokeSvg }] = await Promise.all([
+  const [{ createInlineUndoModule }, { createProjectWorkspaceUi }, { createCustomizationsModule }, { createSettingsHostModule }] = await Promise.all([
     import('../../desktop/modules/inline-undo.mjs'), import('../../desktop/modules/projects/workspace-ui.mjs'),
-    import('../../desktop/modules/customizations.mjs'), import('../../desktop/modules/studio-settings.mjs'), import('../../desktop/core/dom.mjs')
+    import('../../desktop/modules/customizations.mjs'), import('../../desktop/modules/studio-settings.mjs')
   ]);
   const dom = new JSDOM(`<!doctype html><html><body> <!-- inline-undo fixture -->
     <div id="iu-bubble"><img src="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=" alt="att"/></div>
@@ -53,10 +53,8 @@ test('desktop pure-dom: inline-undo, workspace-ui, customizations & settings-hos
   assert.deepEqual(chips, [xssFile, 'README.md']);
   inlineUndo.dispose();
   const root = doc.getElementById('ag-claude-projects-view');
-  const mkIcon = d => strokeSvg(13, ['M3 3h10v10H3z'], {}, '0 0 16 16', d);
   const workspace = createProjectWorkspaceUi({
     L, pState: { projectsViewEl: root }, getActiveCascadeId: () => '',
-    ICONS: { SVG_PROJ_FOLDER_OPEN: mkIcon, SVG_PROJ_CHEVRON: mkIcon },
   }, { formatProjectTimeAgo: () => '1m' });
   const xssLabel = '<script>window.__xss=1</script>';
   workspace.read({
@@ -67,12 +65,12 @@ test('desktop pure-dom: inline-undo, workspace-ui, customizations & settings-hos
   workspace.refresh();
   assert.equal(root.dataset.agProjView, 'hub');
   assert.equal(root.querySelector('script, img'), null);
-  root.querySelector('[data-view="queue"]').click();
-  assert.equal(root.querySelector('.ag-proj-title').textContent, xssFile);
-  root.querySelector('[data-view="machines"]').click();
-  const project = root.querySelector('[data-ag-proj-id="p1"]');
-  assert.equal(project.querySelector('.ag-proj-toggle').title, xssLabel);
-  assert.ok(project.querySelector('.ag-proj-toggle svg'));
+  const project = root.querySelector('.ag-hub-card[data-instance-key="local::p1"]');
+  assert.equal(project.querySelector('.ag-hub-card-head strong').title, xssLabel);
+  assert.ok(project.textContent.includes(xssFile));
+  project.click();
+  assert.equal(root.querySelector('.ag-pd-switcher option').textContent, xssLabel);
+  assert.equal(root.querySelector('.ag-pd-title').textContent, xssFile);
   assert.equal(root.querySelector('script, img'), null);
   workspace.reset();
   const cust = createCustomizationsModule({

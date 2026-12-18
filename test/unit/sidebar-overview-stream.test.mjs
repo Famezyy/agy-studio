@@ -383,16 +383,18 @@ test('built user/custom.js preserves native Pinned and Projects rows alongside o
   nav.click();
   const view = doc.getElementById('ag-claude-projects-view');
   assert.equal(view.dataset.agProjView, 'hub');
-  view.querySelector('[data-view="queue"]').click();
-  assert.equal(view.dataset.agProjView, 'queue');
-  assert.equal(view.querySelectorAll('[data-ag-chat-id]').length, Object.keys(summaries).length - 1);
-  assert.equal(view.querySelector('[data-ag-chat-id]').dataset.agChatId, 'pending');
-  assert.equal(view.querySelector('[data-status="offline"]'), null, 'offline cache excluded from active queue');
-  view.querySelector('[data-view="machines"]').click();
-  assert.ok(view.querySelector('[data-ag-proj-id="p-alpha"] [data-status="running"] .ag-folder-orbit'));
-  assert.equal(view.querySelectorAll('[data-ag-proj-id="p-maga"] [data-ag-chat-id]').length, 4);
-  assert.ok(view.querySelector('[data-machine-id="rc~dev"][data-availability="online"]'));
-  assert.equal(view.querySelector('[data-status="offline"], [data-ag-chat-id^="rc~dev~"]'), null);
+  assert.equal(view.querySelector('[data-view], .ag-proj-strip'), null);
+  assert.equal(view.querySelector('.ag-hub-dec-card').dataset.cid, 'pending');
+  assert.ok(view.querySelector('[data-terminal-id="rc~dev"]'));
+  assert.equal(view.querySelector('[data-terminal-id="rc~dev"] .ag-hub-card'), null);
+  assert.doesNotMatch(view.textContent, /Cached/);
+  assert.equal(view.querySelectorAll('.ag-hub-card').length, 2);
+  view.querySelector('.ag-hub-card[data-instance-key="local::p-alpha"]').click();
+  assert.ok(view.querySelector('.ag-ledger-entry[data-cid="p-alpha-c-1"] [data-status="running"]'));
+  view.querySelector('.ag-ledger-header button').click();
+  view.querySelector('.ag-hub-card[data-instance-key="local::p-maga"]').click();
+  assert.equal(view.querySelectorAll('.ag-ledger-entry').length, 10);
+  assert.equal(view.querySelector('[data-status="offline"], .ag-ledger-entry[data-cid^="rc~dev~"]'), null);
   window.__agyStudio.dispose();
   assert.equal(bar.isConnected, false);
   assert.equal(doc.getElementById('ag-claude-sidebar-projects'), null);
@@ -746,18 +748,17 @@ test('compact Recents keeps five running icons, worktree tooltips, row actions a
   assert.ok(await waitFor(() => updatedTitles.some(u => u.id === cidTimer && u.patch?.title === 'Timer Renamed') && sbSec.querySelector(`[data-ag-recent-id="${cidTimer}"] .ag-recent-title`)?.textContent === 'Timer Renamed'));
   doc.getElementById('ag-claude-projects-nav-btn').click();
   const view = doc.getElementById('ag-claude-projects-view');
-  const glyphs = [
-    [cidOrbit, 'p-zulu', '.ag-folder-orbit'], [cidSub, 'p-alpha', '.ag-run-ico-subagent svg'],
-    [cidCmd, 'p-beta', '.ag-run-ico-command svg'], [cidTimer, 'p-gamma', '.ag-run-ico-timer svg'],
-    [cidBgWait, 'p-gamma', '.ag-run-bg-dot'],
-  ];
-  for (const mode of ['queue', 'machines']) {
-    view.querySelector('[data-view="' + mode + '"]').click();
-    assert.equal(view.dataset.agProjView, mode);
-    for (const [id, project, selector] of glyphs) {
-      const parent = mode === 'queue' ? view : view.querySelector('[data-ag-proj-id="' + project + '"]');
-      assert.ok(parent.querySelector('[data-ag-chat-id="' + id + '"][data-status="running"] ' + selector));
-    }
+  assert.equal(view.dataset.agProjView, 'hub');
+  for (const [project, ids] of [
+    ['p-zulu', [cidOrbit]], ['p-alpha', [cidSub]], ['p-beta', [cidCmd]], ['p-gamma', [cidTimer, cidBgWait]],
+  ]) {
+    const card = view.querySelector('.ag-hub-card[data-instance-key="local::' + project + '"]');
+    assert.match(card.querySelector('.ag-proj-status').textContent, /运行中/);
+    card.click();
+    const running = Array.from(view.querySelectorAll('.ag-ledger-entry')).filter(el => el.querySelector('[data-status="running"]'));
+    assert.deepEqual(running.map(el => el.dataset.cid).sort(), ids.slice().sort());
+    if (project === 'p-gamma') assert.match(view.querySelector('.ag-ledger-body').textContent, /Timer Renamed/);
+    view.querySelector('.ag-ledger-header button').click();
   }
   window.__agyStudio.dispose();
   assert.equal(doc.getElementById('ag-claude-recent-section'), null);

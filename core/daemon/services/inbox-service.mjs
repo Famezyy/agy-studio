@@ -1,22 +1,7 @@
 /**
- * AGY Studio v2.0 — Zero-LLM, Zero-CoT Decision & Landing Inbox Aggregator (`InboxItemV1`)
- *
- * Architecture (Two-Layer Design):
- * - Fast Layer (uncached, rebuilt per call from sanitized live/disk snapshot + opus-gate + bg-task-status):
- *     1. `lock`       (prio 100): Verified `.agents/locks.json` speed-bump confirmation (anti-spoofing).
- *     2. `approval`   (prio  90): Cross-conversation pending command/file approvals (+2 subagent bubble-up).
- *     3. `question`   (prio  85): Pending `ask_question` prompts (+2 subagent bubble-up).
- *     4. `swarm_alert`(prio  72): Stalled background subagent/command tasks (`bg-task-status`, excludes `timer`).
- *     5. `review`     (prio  65): Pending `opus-gate` checkpoint proposals & unresolved REVISE/HOLD verdicts.
- * - Git Layer (daemon-wide 20s cache via `inbox-git-scan.mjs`, concurrency cap = 4, `--no-optional-locks`):
- *     4. `swarm_alert`(prio  78): Multi-worktree overlapping file collisions in the same repository.
- *     6. `landable`   (prio  50): Clean, non-protected linked worktrees (`ahead > 0`) with `receiptSummary`.
- *
- * Security Invariants:
- * - Zero LLM calls; NEVER reads `thinking` / `rawThinking` / `m20.3` (Invariant I12).
- * - Never trusts `repoRoot`/`worktreePath`/`projectId` from untrusted renderer `liveConversations` payloads.
- * - `sanitizeInboxForRemote()` rebuilds every item from scratch via explicit allowlist, strips absolute paths,
- *   redacts secrets/commands/sensitive filenames, and NEVER exposes `land` or `dismiss` actions (Invariant I11).
+ * Decision inbox combines live blockers, stalls and reviews with the shared cached Git scan.
+ * Trust only authorized bindings for paths and project IDs. The remote formatter rebuilds
+ * items from its own allowlist, without desktop summaries or write actions.
  */
 import { clampNonNegInt, sanitizeInline } from '../../shared/sanitize.mjs';
 import fs from 'node:fs';
@@ -28,8 +13,8 @@ import {
 import { normalizeWaitingStepsWithSha, readConversationListFromDisk } from '../remote/disk-fallback.mjs';
 import { isRemoteConversationRef, isReadOnlyRemoteEntry } from '../../../remote/shared/protocol.mjs';
 import {
-  INBOX_SCHEMA_VERSION, MAX_RAW_LIVE_SCAN, VALID_COLLISION_MODES, collectRemoteInboxItems,
-  formatCollisionBranchesSummary, remoteInboxFields, sanitizeRemoteConversationsInput,
+  INBOX_SCHEMA_VERSION, MAX_RAW_LIVE_SCAN, collectRemoteInboxItems,
+  remoteInboxFields, sanitizeRemoteConversationsInput,
 } from './inbox-format.mjs';
 export { collectRemoteInboxItems, sanitizeRemoteConversationsInput };
 export { INBOX_SCHEMA_VERSION, VALID_INBOX_KINDS, sanitizeInboxForRemote } from './inbox-format.mjs';
@@ -38,7 +23,7 @@ import {
 } from '../worktrees.mjs';
 import { inspectConversationBgState, redactCommandPreview } from './bg-task-status.mjs';
 import {
-  MAX_SCAN_REPOS, invalidateInboxGitCache, readAuthorizedProjectCatalog, resetInboxGitCache,
+  MAX_SCAN_REPOS, buildCollisionItems, invalidateInboxGitCache, readAuthorizedProjectCatalog, resetInboxGitCache,
   scanInboxGitLayerAsync, sha1Short, verifyWaitingStepAgainstLocks,
 } from './inbox-git-scan.mjs';
 import { isSubagentConversationFromDb, loadQuotaState, resolveReviewerSpec } from './opus-gate-service.mjs';
@@ -819,53 +804,8 @@ function collectStalledBgAlerts(conversations, blockingCids, convWtMap, catalog,
 
 /* ---- Git Layer Projection (Collisions + Landables) ---- */
 
-function buildGitLayerItems(gitScan, convoById, { activeConversationCids = new Set(), activeWorktreeNorms = new Set(), now = Date.now() } = {}) {
-  const items = [];
-
-  for (const col of gitScan?.collisions || []) {
-    const branches = Array.isArray(col.collisionBranches) ? col.collisionBranches : [];
-    const shown = col.collisionFiles.slice(0, 4);
-    const more = col.collisionFiles.length > 4 ? ` +${col.collisionFiles.length - 4}` : '';
-    const branchesTxt = formatCollisionBranchesSummary(branches);
-    const colBoundCids = Array.isArray(col.boundCids) ? col.boundCids : [];
-    const activeColCid = colBoundCids.find((id) => activeConversationCids.has(id)) || '';
-    const resolvedCid = activeColCid || col.cid || colBoundCids[0] || '';
-    const convo = resolvedCid ? convoById.get(resolvedCid) : null;
-    const titleSuffix = branches.length > 2 ? ` (${branches.length} branches)` : '';
-    items.push({
-      schema: INBOX_SCHEMA_VERSION,
-      id: col.id,
-      fingerprint: col.fingerprint,
-      kind: 'swarm_alert',
-      priority: 78,
-      cid: resolvedCid,
-      parentCid: convo?.parentConversationId || '',
-      title: `${col.project || 'Repo'} · Worktree Collision${titleSuffix}`,
-      project: col.project || '',
-      repoRoot: col.repoRoot || '',
-      worktreePath: col.worktreePath || '',
-      branch: col.branch || '',
-      summary: `${branchesTxt} overlap on ${shown.join(', ')}${more}`,
-      receiptSummary: null,
-      updatedAt: col.updatedAt || now,
-      actions: [
-        ...(resolvedCid ? [{ id: 'jump', label: 'Open Chat', shortcut: 'Enter' }] : []),
-        { id: 'receipt', label: 'Receipt', shortcut: 'r' },
-        { id: 'dismiss', label: 'Dismiss', shortcut: 'd' },
-      ],
-      meta: {
-        alertType: 'collision',
-        collisionBranches: branches.slice(0, 12),
-        collisionFiles: col.collisionFiles.slice(0, 16),
-        ...(Number(col.collisionPairCount) > 0 ? { collisionPairCount: Number(col.collisionPairCount) } : {}),
-        ...(Array.isArray(col.collisionPairs) && col.collisionPairs.length > 0
-          ? { collisionPairs: col.collisionPairs.slice(0, 8) }
-          : {}),
-        ...(VALID_COLLISION_MODES.has(col.collisionMode) ? { collisionMode: col.collisionMode } : {}),
-        ...(col.projectId ? { projectId: col.projectId } : {}),
-      },
-    });
-  }
+function buildGitLayerItems(gitScan, convoById, { activeConversationCids, activeWorktreeNorms, now, desktop }) {
+  const items = buildCollisionItems(gitScan, convoById, activeConversationCids, now);
 
   for (const land of gitScan?.landables || []) {
     // Fast-layer active guard (uncached): never surface a worktree as landable while any bound chat/subagent is active
@@ -903,6 +843,7 @@ function buildGitLayerItems(gitScan, convoById, { activeConversationCids = new S
       worktreePath: land.worktreePath || '',
       branch: land.branch || rs.branch,
       summary: `${rs.ahead} ahead · ${rs.filesChanged} files (+${rs.added}/-${rs.deleted}) · ${rs.verificationState}`,
+      ...(desktop ? { deliverableSummary: land.deliverableSummary } : {}),
       receiptSummary: rs,
       updatedAt: realUpdatedAt,
       actions: [
@@ -1003,7 +944,7 @@ export async function buildDecisionInbox(params = {}, opts = {}) {
     }
   }
   const gitItems = buildGitLayerItems(gitScan, convoById, {
-    activeConversationCids, activeWorktreeNorms, now,
+    activeConversationCids, activeWorktreeNorms, now, desktop: opts.desktop,
   });
 
   const dismissals = loadInboxDismissals({ ...localOpts, now });

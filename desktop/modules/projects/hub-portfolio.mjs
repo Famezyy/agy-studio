@@ -3,111 +3,60 @@ import { DEFAULT_PROJECT_HUB, parseInstanceKey } from '../../../studio/shared/pr
 import {
   classifyHubConversation, detectRecurringRoutineSeries, projectHubSeriesKey,
 } from '../../../studio/shared/project-hub-classifier.mjs';
-import { buildActivityMatrix14d } from '../../../studio/shared/project-map-schema.mjs';
-import { isReadOnlyProject } from './projection.mjs';
-import { actionLabel, buildHubDecisions, categoryOf, renderDecisionStrip, shortAge } from './hub-decision-strip.mjs';
+import { isManualChat, isReadOnlyProject } from './projection.mjs';
+import { buildHubDecisions, renderDecisionStrip, shortAge } from './hub-decision-strip.mjs';
 
 const chinese = zh => zh;
-const lookup = (map, key) => map instanceof Map ? map.get(key) : map && Object.hasOwn(map, key) ? map[key] : null;
 const local = project => !isReadOnlyProject(project) && !project.instanceKey.startsWith('rc~');
 const machineName = (machine, L) => machine.isLocal ? L('本机', 'Local') : machine.label || machine.hostId;
-const priority = lp => lp.waitingCount + lp.landableCount > 0 ? 2 : lp.runningCount > 0 ? 1 : 0;
-
-function statusLine(lp, L, formatAge) {
-  if (lp.brief?.summary) return lp.brief.summary;
-  if (!lp.latest) return L('暂无活跃对话', 'No active conversations');
-  return [L('最新：', 'Latest: ') + lp.latest.title, formatAge(lp.latest.lastSec),
-    machineName(lp.latestMachine, L)].filter(Boolean).join(' · ');
-}
-
-function finishProject(lp, briefsByProject) {
-  const { instances, chats, decisions, machines, primaryLocalProject } = lp;
+function finishProject(lp) {
+  const { instances, chats, decisions, primaryLocalProject } = lp;
   lp.name = lp.seriesKey ? chats[0].title : (primaryLocalProject || instances[0]).name;
   lp.readOnly = !primaryLocalProject;
-  lp.isLinked = !!lp.groupId;
+  lp.isLinked = Boolean(lp.groupId);
+  lp.usageChatIds = [...new Set(instances.flatMap(p => p.usageChatIds || p.chats.map(c => c.cid || c.id)))];
   lp.reportCount = decisions.filter(item => item.kind === 'report').length;
-  lp.landableCount = decisions.filter(item => item.kind === 'landable').length;
-  lp.waitingCount = decisions.length - lp.landableCount - lp.reportCount;
+  lp.waitingCount = new Set(decisions.filter(item => item.kind !== 'report').map(item => item.cid)).size;
   lp.runningCount = chats.filter(c => c.running).length;
-  lp.stage = lp.waitingCount ? '待拍板' : lp.landableCount ? '可合并' : lp.runningCount ? '推进中' : '';
-  const item = decisions[0];
-  lp.primaryAction = item ? { type: item.kind === 'landable' ? 'inspect-land' : 'jump', item } : null;
-  const result = !lp.seriesKey && (lookup(briefsByProject, lp.logicalId) ||
-    lookup(briefsByProject, (primaryLocalProject || instances[0]).instanceKey) ||
-    (primaryLocalProject && lookup(briefsByProject, primaryLocalProject.id)));
-  const brief = result?.brief || result?.cached?.brief || result;
-  lp.brief = brief?.summary?.trim() ? brief : null;
-  lp.briefStale = !!(lp.brief && (result.stale || brief.stale));
-  lp.oneLineMeta = machines.map(m => machineName(m, chinese)).join(' · ');
-  lp.oneLineStatus = statusLine(lp, chinese, shortAge);
 }
 
 function matchesQuery(lp, needle) {
-  return !needle || [lp.name, lp.oneLineMeta, lp.oneLineStatus,
+  return !needle || [lp.name, ...lp.machines.map(m => machineName(m, chinese)),
     ...lp.instances.map(p => p.name), ...lp.chats.map(c => c.title)]
     .some(value => value?.toLowerCase().includes(needle));
 }
 
-// Keep the native projection intact for sidebar controls. All three workspace
-// views share the same live roots, including triage, search and recurring hints.
+// Never mutate the multi-device projection shared with the sidebar and nav.
 export function portfolioSnapshot(snapshot) {
-  if (snapshot.excludedChatIds) return snapshot;
-  const online = (snapshot.machines || []).filter(m => m.online);
-  const ids = new Set(online.map(m => m.id));
-  const excludedChatIds = new Set(), byChatId = new Map(), byProjectId = new Map();
-  const triage = { waiting: [], running: [], unread: [] };
-  const children = new Map();
-  function live(node) {
-    if (node.offlineCache || node.statusKind === 'offline') {
-      excludedChatIds.add(node.cid || node.id);
-      return null;
+  const byProjectId = new Map(), unread = [];
+  const machines = (snapshot.machines || []).filter(m => m.online).map(machine => {
+    const projects = [];
+    for (const project of machine.projects || []) {
+      const chats = project.chats.filter(isManualChat);
+      if (!chats.length && project.chats.length) continue;
+      const live = chats.length === project.chats.length ? project : {
+        ...project, chats, chatCount: chats.length, lastSec: chats.reduce((max, c) => Math.max(max, c.lastSec), 0),
+      };
+      for (const chat of chats) if (chat.unread) unread.push(chat);
+      byProjectId.set(project.instanceKey, live);
+      projects.push(live);
     }
-    if (!node.children?.length) return node;
-    const next = node.children.map(child => children.has(child.id) ? children.get(child.id) : live(child)).filter(Boolean);
-    return next.every((child, i) => child === node.children[i]) && next.length === node.children.length
-      ? node : { ...node, children: next, childCount: next.length };
-  }
-  // The projection emits children before their parents, even for deep trees.
-  for (const child of snapshot.childNodes || []) children.set(child.id, live(child));
-  function roots(chats) {
-    const result = [];
-    for (const chat of chats || []) {
-      const root = live(chat);
-      if (!root) continue;
-      result.push(root);
-      byChatId.set(root.cid || root.id, root);
-      for (const key of Object.keys(triage)) if (root[key]) triage[key].push(root);
-    }
-    return result;
-  }
-  for (const project of snapshot.projects || []) {
-    if (!ids.has(parseInstanceKey(project.instanceKey)?.machineKey)) continue;
-    const chats = roots(project.chats);
-    if (!chats.length && project.chats.length) continue;
-    const unchanged = chats.length === project.chats.length && chats.every((chat, i) => chat === project.chats[i]);
-    byProjectId.set(project.instanceKey, unchanged ? project : {
-      ...project, chats, chatCount: chats.length, lastSec: chats.reduce((max, c) => Math.max(max, c.lastSec), 0),
-    });
-  }
-  const machines = online.map(m => ({
-    ...m, standaloneChats: roots(m.standaloneChats),
-    projects: (m.projects || []).map(p => byProjectId.get(p.instanceKey)).filter(Boolean),
-  }));
-  return { machines, projects: [...byProjectId.values()], byProjectId, byChatId, triage, excludedChatIds };
+    return { ...machine, projects, standaloneChats: (machine.standaloneChats || []).filter(isManualChat) };
+  });
+  return { machines, projects: [...byProjectId.values()], byProjectId, triage: { unread }, onlineOnly: true };
 }
 
 export function buildLogicalProjects({
-  snapshot = {}, inbox, projectHubPrefs = DEFAULT_PROJECT_HUB, workspaceStatusMap, briefsByProject, query = '',
+  snapshot = {}, inbox, projectHubPrefs = DEFAULT_PROJECT_HUB, query = '',
   decisions,
 }) {
-  snapshot = portfolioSnapshot(snapshot);
+  if (!snapshot.onlineOnly) snapshot = portfolioSnapshot(snapshot);
   const prefs = projectHubPrefs.groups && projectHubPrefs.categories
     ? projectHubPrefs : { ...DEFAULT_PROJECT_HUB, ...projectHubPrefs };
   const groups = new Map(), hosts = new Map((snapshot.machines || []).map(m => [m.id, m]));
   for (const group of prefs.groups) for (const key of group.members) groups.set(key, group.id);
   const categories = new Map(prefs.categories.map(c => [c.scope + ':' + c.key, c.value]));
-  const rows = new Map(), byChat = new Map(), byInstance = new Map();
-  const recentOutputs = [];
+  const rows = new Map(), byChat = new Map();
 
   for (const project of snapshot.projects || []) {
     const key = project.instanceKey, groupId = groups.get(key) || '', logicalId = groupId || key;
@@ -133,7 +82,6 @@ export function buildLogicalProjects({
         lp.instances.push(project);
         if (!lp.machines.some(m => m.id === machine.id)) lp.machines.push(machine);
         if (local(project)) lp.primaryLocalProject ??= project;
-        if (!byInstance.has(key) || !seriesKey) byInstance.set(key, lp);
       }
       return lp;
     }
@@ -154,35 +102,27 @@ export function buildLogicalProjects({
       lp.lastSec = Math.max(lp.lastSec, chat.lastSec || 0);
       if (chat.title && (!lp.latest || chat.lastSec > lp.latest.lastSec)) {
         lp.latest = chat;
-        lp.latestMachine = machine;
-      }
-    }
-    if (local(project) && project.dirPath) {
-      const status = lookup(workspaceStatusMap, project.dirPath);
-      const commit = status?.recentCommits?.[0];
-      if (commit?.subject && status.ok !== false) {
-        recentOutputs.push({ title: commit.subject, ts: commit.ts, project: byInstance.get(key) });
       }
     }
   }
 
   decisions ??= buildHubDecisions({ snapshot, inbox, projectHubPrefs: prefs }, Infinity);
   for (const item of decisions.allItems || decisions.items) {
-    const lp = byChat.get(item.cid) || byChat.get(item.rootCid) || byInstance.get(item.projectInstanceKey);
+    const lp = byChat.get(item.cid);
     if (lp) lp.decisions.push(item);
   }
 
   const coreProjects = [], routineProjects = [];
   const needle = query.trim().toLowerCase();
   for (const lp of rows.values()) {
-    finishProject(lp, briefsByProject);
+    finishProject(lp);
     if (!matchesQuery(lp, needle)) continue;
     if (lp.isRoutine) routineProjects.push(lp);
     else coreProjects.push(lp);
   }
-  coreProjects.sort((a, b) => priority(b) - priority(a) || b.lastSec - a.lastSec);
+  coreProjects.sort((a, b) => b.lastSec - a.lastSec);
   return {
-    coreProjects, routineProjects, recentOutputs, terminals: snapshot.machines, briefsByProject, needle, decisions,
+    coreProjects, routineProjects, terminals: snapshot.machines, needle, decisions,
     suspectedRoutineSeries: detectRecurringRoutineSeries(snapshot, prefs),
   };
 }
@@ -266,34 +206,31 @@ function projectMenu(lp, L, actions) {
 
 // Scope status, menu targets and actions to this instance. Navigation always
 // receives the original logical project so both cards open the same room.
-function instanceCard(room, project, machine, briefsByProject) {
+function instanceCard(room, project, machine) {
   if (room.instances.length === 1) return room;
   const chats = room.chats.filter(c => c.projectInstanceKey === project.instanceKey);
   const latest = chats.reduce((best, c) => !best || c.lastSec > best.lastSec ? c : best, null);
   const lp = {
-    ...room, instances: [project], machines: [machine], chats, latest, latestMachine: machine,
+    ...room, instances: [project], machines: [machine], chats, latest,
     primaryLocalProject: local(project) ? project : null, lastSec: latest?.lastSec || 0,
     decisions: room.decisions.filter(d => d.projectInstanceKey === project.instanceKey),
   };
   if (lp.categoryScope === 'instance') lp.categoryKey = project.instanceKey;
-  finishProject(lp, briefsByProject);
+  finishProject(lp);
   return lp;
 }
 
 function projectCard(lp, room, L, formatAge, actions) {
   const { menu, trigger } = projectMenu(lp, L, actions);
-  const count = lp.waitingCount + lp.landableCount;
-  const stage = { 可合并: 'Ready to merge', 待拍板: 'Needs input', 推进中: 'In progress' }[lp.stage];
-  const status = statusLine(lp, L, formatAge);
-  const [machine] = lp.machines;
-  const peers = room.machines.filter(m => m.id !== machine.id).map(m => machineName(m, L));
-  const footer = peers.length ? L('↔ 已关联 ', '↔ Linked to ') + peers.slice(0, 2).join(' · ') +
-    (peers.length > 2 ? ' +' + (peers.length - 2) : '') : machineName(machine, L) + (machine.isLocal ? '' : ' 🔒');
+  const project = lp.instances[0];
+  const status = lp.waitingCount ? lp.waitingCount + L(' 待确认', ' awaiting input')
+    : lp.runningCount ? lp.runningCount + L(' 运行中', ' running') : lp.reportCount ? L('新汇报', 'New report') : '';
   const open = () => actions.openRoom?.(room, lp.instances[0].instanceKey);
   const card = h('article', {
-    className: 'ag-hub-card', 'data-logical-id': lp.logicalId, 'data-instance-key': lp.instances[0].instanceKey,
+    className: 'ag-proj-card ag-hub-card', 'data-logical-id': lp.logicalId, 'data-instance-key': project.instanceKey,
+    'data-ag-proj-id': project.id, 'data-last-sec': lp.lastSec,
+    ...(!lp.readOnly && { 'data-ag-proj-chat-ids': lp.usageChatIds.join(','), 'data-ag-proj-dir': project.dirPath || '' }),
     tabindex: 0, 'aria-label': lp.name,
-    style: { height: '9rem' },
     onClick: open,
     onKeydown(event) {
       if (event.target === event.currentTarget && ['Enter', ' '].includes(event.key)) {
@@ -302,31 +239,46 @@ function projectCard(lp, room, L, formatAge, actions) {
       }
     },
   },
-  h('div', { className: 'ag-hub-card-head ag-proj-truncate', 'data-row': '1', title: lp.name },
-    trigger,
-    count > 0 && h('span', { className: 'ag-hub-needs ag-hub-card-need' },
-      L('需要你 ', 'Needs you ') + count),
-    stage && h('span', { className: 'ag-hub-stage ag-hub-card-stage' }, L(lp.stage, stage)),
-    lp.name),
-  h('div', {
-    className: 'ag-hub-card-status ag-proj-truncate', 'data-row': '2', title: status, 'data-stale': String(lp.briefStale),
-  }, lp.briefStale && L('已过期 · ', 'Stale · '), status),
-  h('div', {
-    className: 'ag-hub-machines ag-hub-workstations ag-hub-card-footer ag-proj-truncate',
-    'data-row': '3', 'data-linked': String(peers.length > 0), title: peers.join(' · ') || footer,
-  }, footer),
-  lp.primaryAction && button(actionLabel(lp.primaryAction.item, L),
-    () => actions.onDecisionAction?.(lp.primaryAction), { className: 'ag-hub-primary' }));
+  h('div', { className: 'ag-hub-card-head' },
+    h('span', { className: 'ag-proj-avatar', 'aria-hidden': true }, Array.from(lp.name)[0]?.toUpperCase()),
+    h('strong', { className: 'ag-proj-truncate', title: lp.name }, lp.name),
+    !lp.readOnly && h('span', { className: 'ag-proj-card-usage', 'data-ag-proj-usage-badge': '', hidden: true }),
+    trigger),
+  h('div', { className: 'ag-hub-card-status' }, status && h('span', {
+    className: 'ag-proj-status', 'data-status': lp.waitingCount ? 'waiting' : lp.runningCount ? 'running' : 'report',
+  }, status)),
+  h('div', { className: 'ag-proj-truncate', title: lp.latest?.title }, lp.latest?.title),
+  h('div', { className: 'ag-hub-card-footer' },
+    [lp.lastSec && formatAge(lp.lastSec), lp.chats.length + L(' 个对话', lp.chats.length === 1 ? ' chat' : ' chats')]
+      .filter(Boolean).join(' · ')));
   return h('div', { className: 'ag-hub-card-slot' }, card, menu);
+}
+
+// Each observation colors only its UTC day. Gaps are unknown, never inferred idle.
+function activity14d(chats, now) {
+  const cells = Array(14).fill(0);
+  for (const chat of chats) {
+    for (const row of [chat, ...(chat.observations || [])]) {
+      if (!row || row.offlineCache || row.coverageAvailable === false || row.remoteAvailable === false) continue;
+      const time = row.observedAt ?? row.ts ?? row.updatedAt ?? row.lastSec * 1000;
+      const index = 13 + Math.floor(time / 86400000) - Math.floor(now / 86400000);
+      if (!(time > 0 && time <= now && index >= 0)) continue;
+      const status = row.statusKind || row.status;
+      const rank = row.waiting || ['waiting', 'pending'].includes(status) ? 3 :
+        row.running || ['running', 'active'].includes(status) ? 2 : status === 'idle' ? 1 : 0;
+      cells[index] = Math.max(cells[index], rank);
+    }
+  }
+  return cells.map(n => ['unknown', 'idle', 'active', 'waiting'][n]);
 }
 
 function routineStrip(projects, expanded, L, actions) {
   const now = Date.now();
   return h('section', { className: 'ag-hub-routine-strip' },
-    button(L('例行巡检', 'Routine') + ' (' + projects.length + ')', () => actions.onToggleRoutine?.(),
+    button(L('例行自动化', 'Routine') + ' (' + projects.length + ')', () => actions.onToggleRoutine?.(),
       { 'aria-expanded': expanded }),
     expanded && projects.map(lp => {
-      const dots = buildActivityMatrix14d(lp.chats, now).map((state, index) => {
+      const dots = activity14d(lp.chats, now).map((state, index) => {
         const day = new Date(now - (13 - index) * 86400000).toISOString().slice(0, 10);
         return h('span', { className: 'ag-hub-activity-dot ag-hub-dot', 'data-state': state, title: day + ' · ' + state },
           { unknown: '·', idle: '○', active: '●', waiting: '◆' }[state]);
@@ -338,38 +290,40 @@ function routineStrip(projects, expanded, L, actions) {
     }));
 }
 
-function terminalSections(portfolio, decisions, collapsed, L, formatAge, actions) {
-  const sections = new Map(portfolio.terminals.map(machine => [machine.id, {
-    machine, cards: [], report: 0, approval: 0, landable: 0,
-  }]));
-  for (const item of decisions.allItems || decisions.items) {
-    const section = sections.get(item.remoteHostId ? 'rc~' + item.remoteHostId : 'local');
-    if (!section) continue;
-    section[categoryOf(item)]++;
+// Move existing slots so hydrated badges and menu focus survive usage updates.
+export function sortPortfolio(view, mode, usage = {}) {
+  for (const grid of view.querySelectorAll('.ag-hub-grid')) {
+    const rows = [...grid.children].map(slot => {
+      const card = slot.firstElementChild;
+      const tokens = card.hasAttribute('data-ag-proj-dir') ? usage[card.dataset.agProjId]?.totalTokens : 0;
+      return { slot, tokens: Number(tokens || 0), name: card.getAttribute('aria-label'), time: Number(card.dataset.lastSec) };
+    });
+    rows.sort((a, b) => (mode === 'usage' ? b.tokens - a.tokens : mode === 'name' ? a.name.localeCompare(b.name) : 0)
+      || b.time - a.time);
+    rows.forEach(({ slot }, index) => {
+      if (grid.children[index] !== slot) grid.insertBefore(slot, grid.children[index]);
+    });
   }
+}
+
+function terminalSections(portfolio, collapsed, L, formatAge, actions) {
+  const sections = new Map(portfolio.terminals.map(machine => [machine.id, { machine, cards: [] }]));
   for (const room of portfolio.coreProjects) {
     for (const project of room.instances) {
       const section = sections.get(parseInstanceKey(project.instanceKey).machineKey);
-      const card = instanceCard(room, project, section.machine, portfolio.briefsByProject);
+      const card = instanceCard(room, project, section.machine);
       section.cards.push({ card, room });
     }
   }
   return [...sections.values()].sort((a, b) => Number(b.machine.isLocal) - Number(a.machine.isLocal))
-    .map(({ machine, cards, report, approval, landable }) => {
+    .map(({ machine, cards }) => {
       if (portfolio.needle && !cards.length) return null;
       const { id } = machine;
-      const pills = [
-        [machine.counts?.running, L('运行中', 'running')], [report, L('新汇报', 'reports')],
-        [approval, L('待批准', 'approvals')], [landable, L('待合并', 'merges')],
-      ].filter(([count]) => count);
-      const grid = h('div', { className: 'ag-hub-grid' }, cards
-        .sort(({ card: a }, { card: b }) => priority(b) - priority(a) || b.lastSec - a.lastSec)
-        .map(({ card, room }) => projectCard(card, room, L, formatAge, actions)));
+      const grid = h('div', { className: 'ag-hub-grid ag-proj-grid' },
+        cards.map(({ card, room }) => projectCard(card, room, L, formatAge, actions)));
       const toggle = button([
         h('span', { className: 'ag-machine-dot', 'aria-hidden': true }),
         h('strong', null, machineName(machine, L)),
-        pills.length ? pills.map(([n, label]) => h('span', { className: 'ag-proj-chip' }, n + ' ' + label))
-          : h('span', { className: 'ag-proj-meta' }, L('空闲', 'Idle')),
       ], () => {
         if (collapsed.has(id)) collapsed.delete(id);
         else collapsed.add(id);
@@ -386,13 +340,9 @@ function terminalSections(portfolio, decisions, collapsed, L, formatAge, actions
     });
 }
 
-export function renderHubStrip(options) {
-  return renderDecisionStrip({ ...options, expandInline: true });
-}
-
 export function renderHubPortfolio({
   portfolio, decisions = portfolio.decisions, routineExpanded = false, collapsedTerminals = new Set(),
-  activeCategory, onFilterChange,
+  activeCategory, onFilterChange, sortMode = 'recent', usageMap,
   bulkDismissed = false, L = chinese, formatAge = sec => shortAge(sec, L), actions = {},
 }) {
   const series = portfolio.suspectedRoutineSeries;
@@ -401,17 +351,10 @@ export function renderHubPortfolio({
     button(L('将 ' + n + ' 条疑似巡检归入例行', 'Mark ' + n + ' possible checks as routine'),
       () => actions.onBulkMarkRoutine?.(series), { 'data-routine': 'confirm' }),
     button(L('暂不处理', 'Not now'), () => actions.onDismissBulk?.(), { 'data-routine': 'dismiss' }));
-  return h('div', { className: 'ag-hub-portfolio' },
-    renderHubStrip({
-      decisions, activeCategory, onFilterChange, formatAge,
-      recentOutputs: portfolio.recentOutputs, L,
-      onAction(event) {
-        if (event.type !== 'open-output') return actions.onDecisionAction?.(event);
-        if (event.item.cid) return actions.onOpenChat?.(event.item.cid);
-        actions.openRoom?.(event.item.project);
-      },
-      onShowAll: actions.onShowAllDecisions,
-    }),
-    terminalSections(portfolio, decisions, collapsedTerminals, L, formatAge, actions),
+  const view = h('div', { className: 'ag-hub-portfolio' },
+    renderDecisionStrip({ decisions, activeCategory, onFilterChange, formatAge, L, onAction: actions.onDecisionAction }),
+    terminalSections(portfolio, collapsedTerminals, L, formatAge, actions),
     banner, routineStrip(portfolio.routineProjects, routineExpanded, L, actions));
+  sortPortfolio(view, sortMode, usageMap);
+  return view;
 }

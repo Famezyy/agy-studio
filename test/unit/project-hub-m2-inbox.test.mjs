@@ -1,9 +1,11 @@
 import '../hermetic-preload.mjs';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
+import { pathToFileURL } from 'node:url';
+import { createLinkedWorktreeRepo, createTmpRepo, git } from '../helpers/git.mjs';
 import { createRpcClient } from '../../studio/shared/rpc-client.mjs';
 
 // Daemon paths are captured at module initialization, including defaults used by the registered RPC.
@@ -28,6 +30,8 @@ after(() => {
 await import('../../core/daemon/rpc/domains/studio.mjs');
 const { resolveRpc } = await import('../../core/daemon/rpc/registry.mjs');
 const { buildDecisionInbox, sanitizeInboxForRemote } = await import('../../core/daemon/services/inbox-service.mjs');
+const { formatDeliverableBrief, resetInboxGitCache } = await import('../../core/daemon/services/inbox-git-scan.mjs');
+const { computeRepoFastSignature } = await import('../../core/daemon/stores/git-service.mjs');
 const now = 1_800_000_000_000;
 const parent = 'coordinator';
 const child = 'worker-01';
@@ -193,4 +197,105 @@ test('UDS shape, stable IDs and sanitizer output remain compatible', async () =>
   const desktop = await client.studio.inbox.get({ liveConversations: [local, remote] });
   assert.deepEqual(desktop.items.map(item => item.id), [legacy.items[0].id, legacy.remoteItems[0].id]);
   assert.deepEqual(sanitizeInboxForRemote(inbox), sanitizeInboxForRemote(legacy));
+});
+
+function transcript(cid, rows) {
+  const dir = join(paths.ANTI_CLAUDE_BRAIN_DIR, cid, '.system_generated', 'logs');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'transcript.jsonl'), rows.map(row => JSON.stringify(row)).join('\n'));
+}
+
+test('Desktop report briefs allow only bounded local UUIDs and the latest visible assistant prose', async () => {
+  const cid = '11111111-1111-4111-8111-111111111111';
+  const extra = '22222222-2222-4222-8222-222222222222';
+  const response = { type: 'PLANNER_RESPONSE', source: 'MODEL' };
+  transcript(cid, [
+    { ...response, content: 'Old answer' },
+    { ...response, thinking: 'hidden', rawThinking: 'private', reasoning: 'secret',
+      content: '```js\nthrow secret\n```\n已支持分项目设置默认模型。`dev`\n' +
+        'file:///repo/token /Users/private/file C:\\users\\private\n12 ahead · 55 files (+7812/-306) · no_tests\n### 凭据\nprivate' },
+    { type: 'thinking', content: 'private' },
+    { type: 'TOOL_RESULT', source: 'MODEL', content: 'private' },
+    { ...response, content: 'private', toolCalls: [{ name: 'run_command' }] },
+    { type: 'USER_INPUT', content: 'private' },
+  ]);
+  transcript(extra, [{ ...response, content: 'Over budget' }]);
+  transcript(parent, [{ ...response, content: 'Invalid ID' }]);
+  const reportCids = [cid, parent, remote.id, '../bad', null, cid, {}, 1, extra];
+  const result = await client.studio.inbox.get({ reportCids, liveConversations: [] });
+  assert.deepEqual(result.briefByCid, { [cid]: '已支持分项目设置默认模型。' });
+  assert.equal(formatDeliverableBrief('Ready. Please review! More detail.'), 'Ready. Please review!');
+  assert.equal(formatDeliverableBrief('Shipped.\n### Evidence\nsecret'), 'Shipped.');
+  assert.equal(formatDeliverableBrief('新'.repeat(200)).length, 140);
+});
+
+test('Fast signature detects external dev advances with main checked out and unchanged heads mtime', t => {
+  const repo = createTmpRepo(t);
+  git(repo, ['branch', 'dev']);
+  git(repo, ['commit', '--allow-empty', '-m', 'Next']);
+  const heads = join(repo, '.git', 'refs', 'heads');
+  const stamp = 1_700_000_000;
+  utimesSync(join(heads, 'dev'), stamp, stamp);
+  utimesSync(heads, stamp, stamp);
+  const before = computeRepoFastSignature(repo);
+  git(repo, ['branch', '-f', 'dev', 'HEAD']);
+  utimesSync(heads, stamp, stamp);
+  assert.notEqual(computeRepoFastSignature(repo), before);
+});
+
+test('Desktop landable requires an unapplied patch, prefers the visible reply and excludes cherry-picked work', async t => {
+  const { mainDir, wtDir } = createLinkedWorktreeRepo(t);
+  const cid = '33333333-3333-4333-8333-333333333333';
+  const project = join(paths.ANTI_CLAUDE_NATIVE_PROJECTS_DIR, 'fixture.json');
+  const bindings = join(paths.ANTI_CLAUDE_STATE_DIR, 'conv-worktrees');
+  mkdirSync(paths.ANTI_CLAUDE_NATIVE_PROJECTS_DIR, { recursive: true });
+  mkdirSync(bindings, { recursive: true });
+  writeFileSync(project, JSON.stringify({ id: 'fixture', folderUris: [pathToFileURL(mainDir).href] }));
+  writeFileSync(join(bindings, cid + '.json'), JSON.stringify({
+    repoRoot: mainDir, worktreePath: wtDir, branch: 'feat/test',
+  }));
+  t.after(() => {
+    rmSync(project, { force: true });
+    rmSync(join(bindings, cid + '.json'), { force: true });
+    resetInboxGitCache();
+  });
+  const payload = { liveConversations: [{ id: cid, title: 'Default model', status: 'IDLE' }] };
+  const read = async () => {
+    const result = await client.studio.inbox.get(payload);
+    assert.equal(result.coverage.gitDegraded, false);
+    return result.items.filter(item => item.kind === 'landable');
+  };
+  const commit = (dir, name, subject) => {
+    writeFileSync(join(dir, name), name + '\n');
+    git(dir, ['add', name]);
+    git(dir, ['commit', '-m', subject]);
+  };
+  commit(mainDir, 'other', 'Independent change');
+  commit(wtDir, 'model', 'feat(settings): Remember default model (+123/-45)');
+  assert.match(git(mainDir, ['cherry', 'main', 'feat/test']), /^\+ /);
+  const [fresh] = await read();
+  assert.equal(fresh.title, 'Default model');
+  assert.ok(fresh.updatedAt > 0);
+  assert.match(fresh.summary, /1 ahead/);
+  assert.equal(fresh.deliverableSummary, '已完成：Remember default model，等待确认合入 main');
+  transcript(cid, [{ type: 'PLANNER_RESPONSE', source: 'MODEL', content: '已保存默认模型。\n### Evidence\nprivate' }]);
+  assert.equal((await read())[0].deliverableSummary, '已保存默认模型。');
+  const uds = await buildDecisionInbox(payload);
+  assert.ok(!('deliverableSummary' in uds.items.find(item => item.kind === 'landable')));
+  git(mainDir, ['cherry-pick', 'feat/test']);
+  assert.equal(git(mainDir, ['rev-list', '--count', 'main..feat/test']), '1');
+  assert.match(git(mainDir, ['cherry', 'main', 'feat/test']), /^- [a-f0-9]+$/);
+  resetInboxGitCache();
+  assert.deepEqual(await read(), []);
+
+  // A squash with different patch IDs can still give both branches identical trees.
+  commit(wtDir, 'other', 'Match independent change');
+  commit(wtDir, 'first', 'First half');
+  commit(wtDir, 'second', 'Second half');
+  git(mainDir, ['merge', '--squash', 'feat/test']);
+  git(mainDir, ['commit', '-m', 'Combined delivery']);
+  assert.match(git(mainDir, ['cherry', 'main', 'feat/test']), /^\+ /m);
+  assert.equal(git(mainDir, ['diff', '--name-only', 'main', 'feat/test']), '');
+  resetInboxGitCache();
+  assert.deepEqual(await read(), []);
 });

@@ -1,519 +1,286 @@
-import '../hermetic-preload.mjs';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import { test } from 'node:test';
+import test from 'node:test';
 import { setImmediate as settle } from 'node:timers/promises';
-import {
-  createProjectMapCoverage, createProjectMapEdge, createProjectMapNode, createProjectMapV1, isProjectMapV1,
-} from '../../studio/shared/project-map-schema.mjs';
-import { computeProjectMapLayout } from '../../desktop/modules/projects/hub-map-layout.mjs';
-import {
-  buildReduxChronologicalMap, mergeDaemonMapOverlay, renderProjectMapSvg,
-} from '../../desktop/modules/projects/hub-map-render.mjs';
+import { JSDOM } from 'jsdom';
 import { createProjectRoomView } from '../../desktop/modules/projects/hub-room.mjs';
 
-const { JSDOM } = createRequire(import.meta.url)('jsdom');
-const now = 1_800_000_000_000;
-const L = zh => zh;
-const local = { id: 'p', dirPath: '/repo' };
-const remoteChat = { id: 'rc~home-5080~r', title: '远程实验', lastSec: now / 1000 - 35, isRemote: true };
-const worker = {
-  id: 'worker', title: '验证算子', lastSec: now / 1000 - 10, waiting: true,
-  waitingSteps: [{ stepIndex: 2, toolName: 'run_command', commandLine: 'private input' }],
-};
-const research = {
-  logicalId: 'study', name: 'LeVi 昇腾适配', rev: 1,
-  chats: [{ id: 'a', title: '训练实验', lastSec: now / 1000 - 40, running: true }],
-};
-const repo = {
-  logicalId: 'repo', rev: 2, name: 'Work', primaryLocalProject: local,
+const local = { id: 'p', name: 'Work', dirPath: '/repo', branch: 'dev', worktrees: [{}], hasAgents: true };
+const project = {
+  logicalId: 'local::p', name: 'Work', primaryLocalProject: local, usageChatIds: ['a', 'b', 'old', 'worker'],
   chats: [
-    { ...research.chats[0], children: [worker], childCount: 1 },
-    { id: 'b', title: '调试', running: true, lastSec: now / 1000 - 20 }, remoteChat,
+    { id: 'a', title: 'Research', waiting: true, lastSec: 100 },
+    { id: 'b', title: 'Delivery', running: true, pinned: true, lastSec: 90 },
+    { id: 'old', title: 'Archived', archived: true },
+    { id: 'worker', title: 'Worker', parentConversationId: 'a' },
+    { id: 'agent', title: 'Agent', agentInitiated: true },
+    { id: 'hidden', title: 'Hidden', trajectoryMetadata: { sourceMetadata: { hideFromConversationList: true } } },
+    { id: 'offline', title: 'Offline', offlineCache: true },
   ],
-  parentEdges: [{ parentId: 'a', childId: worker.id }],
 };
-const deepseek = { provider: 'openai-compatible', model: 'deepseek-1214', baseUrl: 'http://localhost:8000/v1' };
-const cached = {
-  ok: true, fromCache: true, stale: false,
-  brief: {
-    summary: '已完成适配', currentFocus: '复测', blocker: '等待数据', nextAction: '运行实验',
-    generatedAt: new Date(2026, 10, 12, 8, 5).getTime(), basedOnCount: 7,
-  },
-  tracks: [{ id: 'perf', label: '性能实验', conversationIds: ['a'], evidenceIds: ['a'] }],
-  edges: [{ kind: 'blockedBy', from: 'conversation:a', to: 'conversation:b', source: 'explicit' }],
+const remote = {
+  logicalId: 'rc~home::p', name: 'Home', readOnly: true, machines: [{ label: 'home-5080' }],
+  chats: [{ id: 'rc~home~r', title: 'Remote work', isRemote: true }],
 };
-
-function overlay() {
-  const make = (kind, id, label, meta, source, ts = now - 5000) => createProjectMapNode({
-    id, kind, label, meta, source, ts, observedAt: now, evidenceId: id, status: 'idle',
-  });
-  const chat = make('conversation', 'conversation:a', 'Stale', { cid: 'a' }, 'renderer');
-  const tree = make('worktree', 'worktree:/feature', 'feature', { branch: 'feature', path: '/feature', head: 'aaa' }, 'git', 0);
-  const head = make('commit', 'commit:aaa', 'Ship', { sha: 'aaa', parents: ['bbb'], isMain: true, tags: ['v2.1'] }, 'git');
-  const parent = make('commit', 'commit:bbb', 'Build', { sha: 'bbb', parents: [], isMain: true }, 'git', now - 80_000);
-  const artifact = make('artifact', 'artifact:a:task.md', 'Test plan', { filename: 'task.md' }, 'brain');
-  const edge = (kind, from, to, source) => createProjectMapEdge({
-    kind, from: from.id, to: to.id, source, observedAt: now, evidenceId: from.id + ':' + to.id,
-  });
-  const map = createProjectMapV1({
-    nodes: [chat, tree, head, parent, artifact],
-    edges: [edge('commitParent', head, parent, 'git'), edge('boundTo', chat, tree, 'hook'),
-      edge('artifactRef', chat, artifact, 'brain')],
-    coverage: createProjectMapCoverage({ hasGit: true, hasWorktrees: true, hasArtifacts: true, observedAt: now }),
-  });
-  return { ok: true, ...map };
-}
-
 function setup(t, options = {}) {
-  const dom = new JSDOM('<!doctype html>');
-  const previous = globalThis.document;
-  globalThis.document = dom.window.document;
-  const view = createProjectRoomView({ L, formatAge: seconds => 'age-' + seconds, ...options });
+  const { window } = new JSDOM();
+  const previous = globalThis.document, previousWindow = globalThis.window;
+  globalThis.document = window.document;
+  globalThis.window = window;
+  const view = createProjectRoomView(options);
   t.after(() => {
     view.dispose();
-    dom.window.close();
+    window.close();
     if (previous === undefined) delete globalThis.document;
     else globalThis.document = previous;
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
   });
-  const render = (logicalProject, opts) => {
-    const root = view.render({ logicalProject, ...opts });
-    document.body.replaceChildren(root);
-    return root;
+  const render = (logicalProject, coreProjects = [project, remote]) => {
+    const el = view.render({ logicalProject, coreProjects, model: 'Gemini', modelEffortPicker: options.modelEffortPicker });
+    if (!el.isConnected) document.body.replaceChildren(el);
+    return el;
   };
-  return { render, dispose: view.dispose };
+  return { render, window, find: selector => document.querySelector(selector) };
 }
 
-const find = selector => document.querySelector(selector);
-const all = selector => [...document.querySelectorAll(selector)];
-const getNode = id => find('[data-node-id="conversation:' + id + '"]');
-const byText = label => all('button').find(item => item.textContent === label);
-const click = el => el.dispatchEvent(new document.defaultView.MouseEvent('click', { bubbles: true }));
-const press = (el, key) => el.dispatchEvent(new document.defaultView.KeyboardEvent('keydown', { key, bubbles: true }));
-
-test('AC1 pure DOM, SVG namespaces, safe labels and keyboard activation', t => {
-  setup(t);
-  for (const file of ['hub-map-layout', 'hub-map-render', 'hub-room']) {
-    const source = readFileSync(new URL('../../desktop/modules/projects/' + file + '.mjs', import.meta.url), 'utf8');
-    assert.doesNotMatch(source, /innerHTML|outerHTML|insertAdjacentHTML|document\s*\.\s*write|MutationObserver/);
-    assert.ok(source.trimEnd().split('\n').length < 600);
-  }
-  const map = buildReduxChronologicalMap({ chats: [{ id: 'x', title: '<img src=x>', status: 'landed' }] });
-  assert.ok(isProjectMapV1(map));
-  const layout = computeProjectMapLayout(map);
-  const selected = [];
-  document.body.append(renderProjectMapSvg({ layout, L, onSelectNode: id => selected.push(id) }));
-  assert.ok(find('.ag-hub-flow-canvas svg.ag-hub-map'));
-  assert.equal(find('svg circle, svg [data-node-id]'), null);
-  for (const el of all('svg, svg *')) assert.equal(el.namespaceURI, 'http://www.w3.org/2000/svg');
-  assert.equal(find('img'), null);
-  assert.match(getNode('x').textContent, /<img src=x>/);
-  assert.equal(getNode('x').dataset.status, 'landed');
-  assert.equal(getNode('x').getAttribute('role'), 'button');
-  assert.equal(getNode('x').getAttribute('tabindex'), '0');
-  press(getNode('x'), 'Enter');
-  press(getNode('x'), ' ');
-  assert.deepEqual(selected, ['conversation:x', 'conversation:x']);
-  assert.equal(find('svg line').getAttribute('x1'), String(layout.nowX));
-  assert.ok(find('svg line[stroke-dasharray]'));
-});
-
-test('AC1 card geometry preserves centers, spacing, folds and deterministic edge anchors', () => {
-  const map = mergeDaemonMapOverlay(buildReduxChronologicalMap(repo), overlay());
-  const opts = { zoom: 'day', width: 500, nowMs: now };
-  const layout = computeProjectMapLayout(map, opts);
-  assert.deepEqual(computeProjectMapLayout({ ...map, nodes: [...map.nodes].reverse() }, opts), layout);
-  assert.equal(layout.railWidth, 168);
-  for (const lane of layout.lanes) {
-    assert.ok(lane.height >= 118);
-    for (const [i, node] of lane.nodes.entries()) {
-      assert.deepEqual([node.cardW, node.cardH], [220, 88]);
-      assert.deepEqual([node.x, node.y], [node.cardX + 110, node.cardY + 44]);
-      assert.ok(node.cardX >= layout.railWidth && node.cardX + node.cardW <= layout.width);
-      assert.ok(node.cardY >= lane.top && node.cardY + node.cardH <= lane.top + lane.height);
-      if (i) assert.ok(node.x - lane.nodes[i - 1].x >= 248);
-    }
-  }
-  assert.equal(layout.edges.length, 4);
-  for (const edge of layout.edges) {
-    const a = layout.nodes.find(n => n.id === edge.from), b = layout.nodes.find(n => n.id === edge.to);
-    assert.deepEqual(edge.fromPos, { x: a.x, y: a.y });
-    assert.deepEqual(edge.toPos, { x: b.x, y: b.y });
-    assert.ok(edge.pathD.startsWith(`M ${a.cardX + a.cardW} ${a.y} `));
-    assert.match(edge.pathD, / [CQ] /);
-    assert.ok(edge.pathD.endsWith(` ${b.cardX} ${b.y}`));
-  }
-  const dense = buildReduxChronologicalMap({ chats: Array.from({ length: 16 }, (_, i) => ({ id: 'c' + i, ts: now })) });
-  const [lane] = computeProjectMapLayout(dense, { ...opts, maxNodesPerLane: 100 }).lanes;
-  assert.equal(lane.nodes.length, 12);
-  assert.equal(lane.overflow.foldedCount, 4);
-  assert.ok(lane.nodes.every((n, i) => !i || n.x - lane.nodes[i - 1].x >= 248));
-});
-
-test('AC2 default board groups live workstreams, full titles and chips, and opens the evidence drawer', async t => {
-  const title = '训练实验与部署回归验证 · 保留完整的多行对话标题';
-  const project = { ...repo, chats: [
-    { ...repo.chats[0], title }, ...repo.chats.slice(1),
-    { id: 'report', unread: true, title: '实验报告', lastSec: 14, commitCount: 3 },
-    { id: 'merged', status: 'landed' }, { id: 'cached', offlineCache: true, unread: true },
-  ] };
-  const base = buildReduxChronologicalMap(project);
-  assert.equal(base.nodes.find(n => n.meta.cid === 'report').status, 'unread');
-  const view = setup(t, { callMapRead: overlay });
-  const root = view.render(project);
-  assert.equal(byText('看板').getAttribute('aria-pressed'), 'true');
-  assert.equal(byText('按终端'), undefined);
-  assert.equal(byText('周视图'), undefined);
-  assert.equal(find('svg.ag-hub-map'), null);
-  await settle();
-  const columns = all('.ag-hub-kanban .ag-hub-kb-col');
-  assert.deepEqual(columns.map(el => el.dataset.col), ['waiting', 'running', 'unread', 'done']);
-  assert.deepEqual(columns.map(el => el.querySelector('h3').textContent), ['等你拍板1', '推进中1', '有新汇报1', '近期完成2']);
-  assert.equal(all('.ag-hub-kb-col h3 .ag-hub-status-dot').length, 4);
-  assert.equal(all('.ag-hub-node-card').length, 5);
-  assert.equal(getNode('cached'), null);
-  assert.equal(getNode(worker.id), null);
-  assert.equal(getNode('a').closest('section').dataset.col, 'waiting');
-  assert.equal(getNode('a').querySelector('.ag-hub-node-title').textContent, title);
-  assert.equal(getNode('a').querySelector('.ag-hub-node-status').textContent, '等你批准');
-  assert.match(getNode('a').querySelector('.ag-hub-node-chips').textContent, /本机.*feature.*\+1 子任务.*task\.md.*1 commit/);
-  assert.match(getNode(remoteChat.id).textContent, /已完成.*🔒 home-5080/);
-  assert.match(getNode('merged').textContent, /已合入/);
-  assert.match(getNode('b').textContent, /运行中/);
-  assert.match(getNode('report').textContent, /新汇报.*age-14.*实验报告.*3 commits/);
-  assert.equal(getNode('report').closest('section').dataset.col, 'unread');
-  click(getNode('a'));
-  assert.equal(document.body.firstChild, root);
-  assert.equal(getNode('a').dataset.selected, 'true');
-  assert.equal(find('.ag-hub-kanban').closest('.ag-hub-room-body').querySelector('aside.ag-hub-drawer h3').textContent, title);
-  byText('轨道图').click();
-  assert.equal(getNode('a').dataset.selected, 'true');
-  assert.equal(find('.ag-hub-drawer h3').textContent, title);
-});
-
-test('AC2 remote and non-Git rooms have immediate chronological lanes without local writes', async t => {
-  const reads = [];
-  const view = setup(t, { callMapRead: args => { reads.push(args); return { ok: false }; } });
-  const pulses = new Set();
-  document.defaultView.HTMLElement.prototype.animate = function (frames, options) {
-    if (options.iterations === Infinity && frames.some(frame => frame.opacity < 1)) pulses.add(this);
-  };
-  const remote = { logicalId: 'remote', name: 'Remote', readOnly: true, dirPath: '/remote', chats: [remoteChat] };
-  const root = view.render(remote);
-  assert.equal(find('[data-col="waiting"]').lastChild.textContent, '—');
-  byText('轨道图').click();
-  assert.equal(find('svg').dataset.mode, 'chronological');
-  assert.ok(getNode(remoteChat.id));
-  assert.match(root.textContent, /时间泳道.*现在/);
-  assert.match(root.textContent, /● home-5080 🔒/);
-  assert.equal(byText('+ 新建对话'), undefined);
-  click(getNode(remoteChat.id));
-  assert.equal(byText('基于此续开新对话'), undefined);
-  assert.deepEqual(reads, []);
-  view.render({ ...research, primaryLocalProject: local });
-  assert.match(document.body.textContent, /LeVi 昇腾适配/);
-  assert.equal(getNode('a').dataset.status, 'running');
-  assert.ok(pulses.has(getNode('a').querySelector('.ag-hub-status-dot')));
-  byText('轨道图').click();
-  await settle();
-  assert.equal(reads.length, 1);
-  assert.equal(find('svg').dataset.mode, 'chronological');
-});
-
-test('AC3 one read per revision upgrades to Git graph, preserving live chats and validated evidence only', async t => {
-  const result = overlay();
-  result.edges.push({ ...result.edges[1], source: 'ai' }, { ...result.edges[0], kind: 'inferred' },
-    { ...result.edges[1], source: 'manual', from: 'conversation:b', to: 'commit:aaa' });
-  const base = buildReduxChronologicalMap(repo);
-  const merged = mergeDaemonMapOverlay(base, result);
-  assert.ok(isProjectMapV1(merged));
-  assert.equal(merged.edges.length, 4);
-  assert.equal(merged.nodes.find(n => n.meta.cid === 'a').status, 'running');
-  assert.equal(merged.nodes.find(n => n.meta.cid === worker.id).meta.waitingSteps[0].stepIndex, 2);
-  assert.equal(base.coverage.mode, 'chronological');
-  const reads = [];
-  const view = setup(t, { callMapRead: args => { reads.push(args); return result; } });
-  view.render(repo);
-  byText('轨道图').click();
-  assert.equal(find('svg').dataset.mode, 'chronological');
-  view.render(repo);
-  assert.equal(reads.length, 1);
-  assert.equal(reads[0].dirPath, local.dirPath);
-  assert.deepEqual(reads[0].conversations.map(c => c.cid), ['a', 'b', 'worker']);
-  assert.equal(reads[0].conversations[2].parentConversationId, 'a');
-  await settle();
-  assert.equal(find('svg').dataset.mode, 'git-graph');
-  assert.match(find('.ag-hub-flow-lanes').textContent, /main/);
-  assert.ok(find('svg [data-trunk="true"]'));
-  assert.equal(find('[data-station]').textContent, 'v2.1');
-  assert.ok(getNode(remoteChat.id));
-  assert.equal(getNode('b').dataset.status, 'running');
-  assert.equal(getNode('a').dataset.status, 'waiting');
-  assert.equal(getNode('a').querySelector('[data-child-count]').textContent, '+1 子任务');
-  byText('日视图').click();
-  assert.deepEqual(all('[data-edge-kind] title').map(t => t.textContent).sort(), [
-    'artifactRef · brain · conversation:a:artifact:a:task.md', 'boundTo · hook · conversation:a:worktree:/feature',
-    'commitParent · git · commit:aaa:commit:bbb', 'parentOf · renderer · a:worker',
-  ]);
-  view.render({ ...repo, chats: [{ ...repo.chats[0], waiting: true }] });
-  assert.equal(getNode('a').dataset.status, 'waiting');
-  assert.equal(reads.length, 1);
-});
-
-test('AC3 flow positions cards over SVG and highlights only direct paths on hover and focus', async t => {
-  const view = setup(t, { callMapRead: overlay });
-  view.render(repo);
-  await settle();
-  byText('轨道图').click();
-  byText('日视图').click();
-  const canvas = find('.ag-hub-flow-canvas');
-  assert.equal(canvas.dataset.mode, 'git-graph');
-  assert.equal(canvas.dataset.laneBy, 'machine');
-  assert.equal(find('.ag-hub-flow-lanes').style.position, 'sticky');
-  assert.equal(find('.ag-hub-flow-lanes').style.width, '168px');
-  const cards = all('.ag-hub-flow-nodes .ag-hub-node-card');
-  assert.equal(cards.length, 8);
-  const parent = getNode('a'), child = getNode(worker.id);
-  assert.match(parent.querySelector('.ag-hub-node-chips').textContent, /feature.*\+1 子任务.*task\.md/);
-  for (const card of cards) {
-    assert.equal(card.style.position, 'absolute');
-    assert.equal(card.style.width, '220px');
-    assert.equal(card.style.height, '88px');
-    assert.ok(parseFloat(card.style.left) >= 168 && parseFloat(card.style.top) > 0);
-  }
-  const paths = all('svg.ag-hub-map path[data-edge-kind]');
-  assert.equal(paths.length, 4);
-  for (const path of paths) {
-    assert.equal(path.namespaceURI, 'http://www.w3.org/2000/svg');
-    assert.ok(path.dataset.from && path.dataset.to && path.querySelector('title'));
-    assert.match(path.getAttribute('d'), /^M .* [CQ] /);
-  }
-  const direct = find('path[data-edge-kind="parentOf"]');
-  assert.equal(direct.dataset.from, parent.dataset.nodeId);
-  assert.equal(direct.dataset.to, child.dataset.nodeId);
-  for (const [enter, leave] of [['pointerenter', 'pointerleave'], ['mouseenter', 'mouseleave'], ['focus', 'blur']]) {
-    child.dispatchEvent(new document.defaultView.Event(enter));
-    assert.equal(canvas.dataset.hoverActive, 'true');
-    for (const el of [...cards, ...paths]) {
-      const linked = [parent, child, direct].includes(el);
-      assert.equal(el.dataset[linked ? 'highlight' : 'dim'], 'true');
-      assert.equal(el.dataset[linked ? 'dim' : 'highlight'], undefined);
-    }
-    child.dispatchEvent(new document.defaultView.Event(leave));
-    assert.equal(canvas.dataset.hoverActive, undefined);
-    assert.equal(canvas.querySelector('[data-highlight], [data-dim]'), null);
-  }
-  parent.focus();
-  assert.equal(all('path[data-highlight="true"]').length, 3);
-  assert.equal(all('.ag-hub-node-card[data-highlight="true"]').length, 4);
-  parent.blur();
-  assert.equal(canvas.querySelector('[data-highlight], [data-dim]'), null);
-  click(child);
-  assert.equal(find('.ag-hub-drawer h3').textContent, worker.title);
-  assert.equal(getNode(worker.id).dataset.selected, 'true');
-  byText('列表').click();
-  assert.equal(getNode(worker.id).getAttribute('aria-pressed'), 'true');
-  assert.equal(find('.ag-hub-drawer h3').textContent, worker.title);
-});
-
-test('AC3 stale reads cannot overwrite a newer revision, another room or a disposed view', async t => {
-  const pending = [];
-  let updates = 0;
-  const view = setup(t, { callMapRead: () => new Promise(resolve => pending.push(resolve)) });
-  const opts = { onRequestRerender: () => updates++ };
-  view.render(repo, opts);
-  byText('轨道图').click();
-  view.render({ ...repo, rev: 3 }, opts);
-  pending[0](overlay());
-  await settle();
-  assert.equal(find('svg').dataset.mode, 'chronological');
-  view.render(research, opts);
-  byText('轨道图').click();
-  pending[1](overlay());
-  await settle();
-  assert.equal(find('svg').dataset.mode, 'chronological');
-  view.render(repo, opts);
-  view.dispose();
-  pending[2](overlay());
-  await settle();
-  assert.equal(updates, 0);
-});
-
-test('AC3 and AC4 indexed children stay project-scoped and explicit blockers require evidence', t => {
-  setup(t);
-  const base = buildReduxChronologicalMap({
-    ...research, childNodes: [worker, { id: 'unrelated' }],
-    parentEdges: [{ parentId: 'a', childId: worker.id }, { parentId: 'other', childId: 'unrelated' }],
-  });
-  assert.deepEqual(base.nodes.map(n => n.meta.cid), ['a', 'worker']);
-  assert.equal(base.nodes[1].status, 'waiting');
-  const blocker = createProjectMapEdge({
-    kind: 'blockedBy', from: 'conversation:a', to: 'conversation:worker',
-    source: 'explicit', observedAt: now, evidenceId: 'approval-2',
-  });
-  const map = mergeDaemonMapOverlay(base, { nodes: [], edges: [blocker] });
-  const layout = computeProjectMapLayout(map, { zoom: 'day' });
-  layout.edges.push({ ...layout.edges[1], source: 'model' }, { ...layout.edges[1], evidenceId: '' });
-  const svg = renderProjectMapSvg({ layout });
-  assert.equal(svg.querySelectorAll('[data-edge-kind="blockedBy"]').length, 1);
-  assert.equal(svg.querySelector('[data-edge-kind="blockedBy"] title').textContent, 'blockedBy · explicit · approval-2');
-});
-
-test('AC4 drawer stays in place with child blocker, linked artifact, HEAD, scoped decisions and actions', async t => {
-  const opened = [], started = [];
-  let stripArgs;
-  const onDecisionAction = () => {};
-  const view = setup(t, {
-    callMapRead: overlay, onOpenChat: cid => opened.push(cid), onStartNewChat: (...args) => started.push(args),
-    onDecisionAction, renderDecisionStrip: args => { stripArgs = args; return document.createElement('nav'); },
-  });
-  const decision = { rootCid: 'a', cid: worker.id };
-  const root = view.render(repo, { decisions: [decision, { cid: 'outside' }] });
-  assert.deepEqual(stripArgs, { decisions: [decision], L, onAction: onDecisionAction });
-  assert.ok(find('header + nav'));
-  click(getNode('a'));
-  assert.deepEqual(opened, []);
-  await settle();
-  assert.equal(document.body.firstChild, root);
-  const panel = find('.ag-hub-drawer');
-  assert.equal(getNode('a').getAttribute('aria-pressed'), 'true');
-  assert.match(panel.textContent, /训练实验.*renderer · a/);
-  assert.match(panel.textContent, /feature · \/feature/);
-  assert.match(panel.textContent, /brain\/a\/task.md/);
-  assert.match(panel.textContent, /HEAD · aaa · Ship/);
-  assert.match(panel.textContent, /子代理 \+1.*验证算子.*待处理.*run_command/);
-  assert.ok(panel.querySelector('li[data-status="waiting"] strong'));
-  byText('打开对话').click();
-  byText('基于此续开新对话').click();
-  assert.deepEqual(opened, ['a']);
-  assert.deepEqual(started, [[local, 'a']]);
-  byText('×').click();
-  assert.equal(find('.ag-hub-drawer'), null);
-  assert.equal(document.activeElement, getNode('a'));
-  byText('+ 新建对话').click();
-  assert.deepEqual(started[1], [local]);
-});
-
-test('AC4/AC5 week/day, terminal/branch, fold expansion and semantic list share selection', async t => {
-  const opened = [];
-  const view = setup(t, { callMapRead: overlay, onOpenChat: cid => opened.push(cid) });
-  view.render(repo);
-  await settle();
-  byText('轨道图').click();
-  assert.equal(document.body.textContent.includes('按' + '机器'), false);
-  byText('按分支').click();
-  assert.equal(find('svg').dataset.laneBy, 'worktree');
-  assert.ok(find('[data-lane-id="worktree:/feature"]'));
-  byText('日视图').click();
-  assert.ok(getNode(worker.id));
-  byText('周视图').click();
-  assert.equal(getNode(worker.id), null);
-  byText('按终端').click();
-  assert.equal(find('svg').dataset.laneBy, 'machine');
-  view.render({ ...research, chats: Array.from({ length: 15 }, (_, i) => ({ id: 'item' + i, lastSec: i + 1 })) });
-  assert.equal(all('.ag-hub-kanban [data-node-id]').length, 15);
-  byText('轨道图').click();
-  assert.equal(all('.ag-hub-flow-nodes [data-node-id]').length, 12);
-  assert.match(find('[data-fold-lane]').textContent, /\+3 更早/);
-  press(find('[data-fold-lane]'), 'Enter');
-  assert.equal(all('[data-node-id]').length, 15);
-  getNode('item0').click();
-  assert.ok(find('.ag-hub-drawer'));
-  byText('列表').click();
-  assert.equal(find('svg'), null);
-  assert.ok(byText('按终端'));
-  assert.equal(byText('周视图'), undefined);
-  assert.equal(getNode('item0').getAttribute('aria-pressed'), 'true');
-  assert.equal(find('.ag-hub-drawer h3').textContent, 'item0');
-  assert.equal(all('.ag-hub-map-list section ul li button').length, 15);
-  assert.match(getNode('item2').textContent, /age-3/);
-  getNode('item2').click();
-  assert.equal(find('.ag-hub-drawer h3').textContent, 'item2');
-  byText('打开对话').click();
-  assert.deepEqual(opened, ['item2']);
-  byText('轨道图').click();
-  assert.ok(find('svg'));
-  byText('看板').click();
-  assert.equal(getNode('item2').dataset.selected, 'true');
-});
-
-test('AC6 disabled makes zero calls, settings save explicitly and cache miss requires generation', async t => {
-  const calls = [], saves = [];
-  const view = setup(t, {
-    callMapSynthesize: args => { calls.push(args); return args.cacheOnly ? { ok: true, stale: true, cached: null } : cached; },
-    onSaveSynthesisPrefs: prefs => saves.push(prefs),
-  });
-  view.render(research);
-  assert.match(find('.ag-hub-brief-bar').textContent, /AI 简报未开启/);
-  assert.equal(calls.length, 0);
-  byText('配置引擎').click();
-  const select = find('select');
-  assert.deepEqual([...select.options].map(o => o.textContent), ['关闭', '本地 DeepSeek 1214', 'Gemini Flash']);
-  select.value = deepseek.provider;
-  select.dispatchEvent(new document.defaultView.Event('change'));
-  find('[name=baseUrl]').value = deepseek.baseUrl;
-  byText('保存').click();
-  await settle();
-  assert.deepEqual(saves, [deepseek]);
-  assert.deepEqual(calls.map(c => c.cacheOnly), [true]);
-  byText('生成简报').click();
-  await settle();
-  assert.equal(calls[1].cacheOnly, false);
-  assert.equal(calls[1].evidence[0].title, '训练实验');
-  assert.match(find('.ag-hub-brief-bar').textContent, /已完成适配/);
-});
-
-test('AC6 cached brief shows provenance and topic lanes without adding model edges or disclosing remote data', async t => {
+test('AC6 breadcrumb switches online projects, forwards utilities and keeps a local draft across visits', t => {
   const calls = [];
-  const view = setup(t, { callMapSynthesize: args => { calls.push(args); return cached; } });
-  const input = { ...research, chats: repo.chats };
-  const opts = { synthesisConfig: deepseek };
-  view.render(input, opts);
-  await settle();
-  view.render(input, opts);
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].cacheOnly, true);
-  assert.doesNotMatch(JSON.stringify(calls[0]), /远程实验|home-5080|private input|训练实验/);
-  assert.match(find('.ag-hub-brief-bar').textContent, /已完成适配.*等待数据.*运行实验.*生成于 08:05 · 基于 7 条对话/);
-  byText('轨道图').click();
-  byText('按主题').click();
-  assert.equal(find('svg').dataset.laneBy, 'topic');
-  assert.match(find('.ag-hub-flow-lanes').textContent, /性能实验/);
-  assert.ok(getNode(remoteChat.id));
-  assert.equal(all('[data-edge-kind]').length, 0);
-  byText('列表').click();
-  assert.equal(byText('按主题').getAttribute('aria-pressed'), 'true');
-  assert.match(find('.ag-hub-map-list').textContent, /性能实验/);
-  byText('刷新').click();
-  await settle();
-  assert.equal(calls[1].force, true);
-  assert.doesNotMatch(JSON.stringify(calls[1]), /远程实验|home-5080|private input/);
-});
-
-test('AC6 stale cache dims, local refresh fails closed without cloud fallback or late results', async t => {
-  const calls = [];
-  let finish;
-  const view = setup(t, { callMapSynthesize: args => {
-    calls.push(args);
-    if (calls.length === 1) return { ok: true, stale: true, cached: { ...cached, stale: true } };
-    if (calls.length === 2) return { ok: false, error: 'network_error' };
-    return new Promise(resolve => { finish = resolve; });
-  } });
-  view.render(research, { synthesisConfig: deepseek });
-  await settle();
-  assert.ok(Number(find('.ag-hub-brief-content').style.opacity) < 1);
-  byText('已过期 · 刷新').click();
-  await settle();
-  assert.deepEqual(calls.map(c => [c.provider, c.cacheOnly]), [['openai-compatible', true], ['openai-compatible', false]]);
-  assert.match(find('[role=alert]').textContent, /本地模型不可达，已停留在确定性视图/);
-  assert.ok(getNode('a'));
-  byText('轨道图').click();
-  assert.equal(byText('按主题'), undefined);
-  byText('生成简报').click();
-  view.render(research, { synthesisConfig: { provider: 'disabled' } });
-  finish(cached);
-  await settle();
-  assert.doesNotMatch(find('.ag-hub-brief-bar').textContent, /已完成适配/);
+  const { render, find, window } = setup(t, {
+    onOpenDir: p => calls.push(['dir', p]), onOpenGuidelines: p => calls.push(['rules', p]),
+    onOpenProjectMenu: p => calls.push(['menu', p]), onSwitchProject: p => render(p),
+    onStartNewChat: (p, text) => calls.push(['send', p, text]), onOpenChat: id => calls.push(['open', id]),
+  });
+  const el = render(project);
+  assert.ok(find('.ag-pd-header #agy-pd-hero-usage').hidden);
+  assert.ok(find('.ag-pd-columns > .ag-pd-main > .ag-pd-composer-wrap + section .ag-pd-rows'));
+  assert.ok(find('.ag-pd-columns > .ag-pd-side > .ag-pd-env-card + #agy-pd-usage-slot + .ag-pd-rules-card'));
+  assert.equal(find('.ag-pd-columns').hasAttribute('data-single'), false);
+  for (const row of el.querySelectorAll('.ag-pd-main .ag-pd-chat-row')) {
+    assert.equal(row.dataset.editable, 'true');
+    const pill = row.querySelector('.ag-pd-title + .ag-pd-chat-meta > .ag-pd-chat-usage');
+    assert.ok(row.querySelector('.ag-pd-chat-meta + .ag-pd-chat-actions'));
+    assert.ok(pill.hidden);
+    assert.equal(pill.dataset.agPdChatUsage, row.dataset.cid);
+    assert.equal(pill.nextElementSibling.localName, 'time');
+  }
+  assert.match(el.textContent, /项目总览.*Work.*本机.*打开目录.*工作规范.*Gemini/);
+  const send = find('.ag-pd-composer-wrap .ag-pd-send-btn');
+  assert.equal(send.getAttribute('aria-label'), '发起对话');
+  assert.ok(send.querySelector('svg path'));
+  assert.ok(send.disabled);
+  assert.equal(find('#ag-pd-model-btn').textContent, 'Gemini');
+  assert.doesNotMatch(el.textContent, /dev|worktree|⎇|待合并|landable|DeepSeek|Worker|Archived|Hidden|Agent|Offline/);
+  for (const btn of el.querySelectorAll('.ag-pd-tools button')) btn.click();
+  assert.deepEqual(calls, [['dir', local], ['rules', local], ['menu', local]]);
+  assert.deepEqual({ ...find('#agy-pd-usage-slot').dataset },
+    { agPdProjId: 'p', agPdChatIds: 'a,b,old,worker', agPdDir: '/repo' });
+  const input = find('.ag-pd-composer-box textarea');
+  assert.match(input.placeholder, /Work/);
+  input.value = '  Start here  ';
+  input.dispatchEvent(new window.Event('input'));
+  assert.equal(send.disabled, false);
+  const press = (box, opts) => box.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', ...opts }));
+  press(input, { shiftKey: true });
+  press(input, { isComposing: true });
   assert.equal(calls.length, 3);
+  const switcher = find('.ag-pd-switcher');
+  assert.equal(switcher.options.length, 2);
+  switcher.selectedIndex = 1;
+  switcher.dispatchEvent(new window.Event('change'));
+  assert.match(document.body.textContent, /home-5080.*Remote work/);
+  assert.ok(find('.ag-pd-columns[data-single="true"] > .ag-pd-main .ag-pd-chat-row'));
+  assert.ok(find('.ag-pd-chat-row:not([data-editable]) .ag-pd-chat-meta > time'));
+  assert.equal(find('.ag-pd-side, .ag-pd-rules-card, #agy-pd-hero-usage'), null);
+  assert.equal(find('.ag-pd-composer-box, #agy-pd-usage-slot, .ag-pd-tools, .ag-pd-chat-actions'), null);
+  find('.ag-pd-chat-row').click();
+  assert.deepEqual(calls.pop(), ['open', 'rc~home~r']);
+  render(project);
+  assert.equal(find('textarea').value, input.value);
+  press(find('textarea'));
+  assert.deepEqual(calls.pop(), ['send', local, 'Start here']);
+  assert.equal(find('textarea').value, '');
+  assert.ok(find('.ag-pd-send-btn').disabled);
+});
+
+test('Environment card opens the workspace and copies the full path from the shortened folder row', t => {
+  const opened = [], copied = [];
+  const dirPath = '/Users/demo/Developer/MAGA';
+  const workspace = { ...local, dirPath, shortPath: '~/Developer/MAGA' };
+  const { render, find, window } = setup(t, { onOpenDir: p => opened.push(p) });
+  Object.defineProperty(window.navigator, 'clipboard', { value: { writeText: path => copied.push(path) } });
+  render({ ...project, primaryLocalProject: workspace });
+  const env = find('.ag-pd-env-card');
+  assert.match(env.textContent, /工作环境.*本机工作区.*Work.*~\/Developer\/MAGA/);
+  assert.doesNotMatch(env.textContent, /dev|worktree|⎇|\/Users\//);
+  assert.equal(env.querySelectorAll('svg').length, 2);
+  const row = env.querySelector('button[title]');
+  assert.equal(row.title, dirPath);
+  env.querySelector('.ag-pd-env-head button').click();
+  row.click();
+  assert.equal(row.dispatchEvent(new window.MouseEvent('contextmenu', { cancelable: true })), false);
+  assert.deepEqual(opened, [workspace, workspace]);
+  assert.deepEqual(copied, [dirPath]);
+});
+
+test('Rules card shows a clean preview and every scoped document, opens guidelines and caches for 15s', async t => {
+  const opened = [], calls = [];
+  const { render, find, window } = setup(t, { onOpenGuidelines: p => opened.push(p) });
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  window.__agProjectCall = (name, payload) => {
+    calls.push([name, payload]);
+    if (name === 'studio.guidelines.get') return {
+      ok: true, repoRoot: '/main', rootAgents: { exists: true, lineCount: 64 },
+      rules: [
+        { name: 'local-maintainer.md', lineCount: 12, description: 'Local workflow' },
+        { name: 'ui-pure-dom.md', lineCount: 42 },
+      ],
+      memory: { topicCount: 2, topics: [{ name: 'dead-ends.md', lineCount: 5 }, { name: 'host-quirks.md', lineCount: 7 }] },
+      pendingProposals: [{}],
+    };
+    return { ok: true, instructions: '# Notes\n<!-- private\ncomment -->\n**Google Antigravity**\nUse __tests__.\n## Safety\nKeep `<img>` literal.\nFourth.' };
+  };
+  render(project);
+  render(project);
+  await settle();
+  assert.deepEqual(calls, [
+    ['studio.guidelines.get', { repoRoot: '/repo' }], ['project.context.read', { dirPath: '/main' }],
+  ]);
+  const card = find('.ag-pd-rules-card');
+  assert.match(card.textContent, /项目规范与记忆.*编辑.*AGENTS\.md64 行/);
+  assert.equal(find('.ag-pd-rules-preview').textContent, 'Google Antigravity Use tests. Keep <img> literal.');
+  assert.equal(card.querySelector('img'), null);
+  const groups = [...card.querySelectorAll('.ag-pd-doc-group[open]')];
+  assert.deepEqual(groups.map(g => g.querySelector('summary').textContent), ['项目规则', '项目记忆']);
+  assert.deepEqual([...card.querySelectorAll('.ag-pd-doc-group .ag-pd-doc-row')].map(row => row.textContent),
+    ['local-maintainer.md12 行Local workflow', 'ui-pure-dom.md42 行', 'dead-ends.md5 行', 'host-quirks.md7 行']);
+  assert.equal(find('.ag-pd-pending').textContent, '1 条待审自进化提案 · 去处理 →');
+  find('.ag-pd-pending').click();
+  for (const row of card.querySelectorAll('.ag-pd-doc-row')) row.click();
+  find('.ag-pd-rules-card button[aria-label="编辑规则与记忆"]').click();
+  assert.deepEqual(opened, Array(7).fill(local));
+  groups[0].open = false;
+  now += 14999;
+  render(project);
+  assert.equal(calls.length, 2);
+  now += 1;
+  render(project);
+  await settle();
+  assert.equal(calls.length, 4);
+  assert.equal(find('.ag-pd-rules-card'), card);
+  assert.equal(find('.ag-pd-doc-group').open, false);
+});
+
+test('Rules card ignores late responses across re-entry and skips remote or missing files', async t => {
+  const { render, find, window } = setup(t);
+  const first = Promise.withResolvers(), calls = [];
+  window.__agProjectCall = (name, payload) => {
+    calls.push([name, payload]);
+    return calls.length === 1 ? first.promise : { ok: true, rootAgents: { exists: false } };
+  };
+  render(project);
+  render(remote);
+  render(project);
+  await settle();
+  first.resolve({ ok: true, rootAgents: { exists: true, lineCount: 42 }, pendingProposals: [{}] });
+  await settle();
+  assert.deepEqual(calls, Array(2).fill(['studio.guidelines.get', { repoRoot: '/repo' }]));
+  assert.equal(find('.ag-pd-rules-preview').textContent, '尚未配置，点击创建');
+  assert.equal(find('.ag-pd-doc-group, .ag-pd-pending, .ag-pd-doc-count'), null);
+});
+
+test('Room preserves header and row nodes across ticks and invalidates only changed content', t => {
+  let age = '1m';
+  const { render, find, window } = setup(t, { formatAge: () => age });
+  const el = render(project);
+  const header = find('.ag-pd-header'), row = find('.ag-pd-chat-row');
+  row.focus();
+  const next = structuredClone(project);
+  next.chats[1].lastSec++;
+  next.chats[2].title = 'Updated archive';
+  for (let i = 0; i < 3; i++) {
+    assert.equal(render(next, [next, remote]), el);
+    assert.equal(find('.ag-pd-header'), header);
+    assert.equal(find('.ag-pd-chat-row'), row);
+    assert.equal(document.activeElement, row);
+  }
+  const renamed = { ...remote, name: 'Studio' };
+  render(next, [next, renamed]);
+  assert.equal(find('.ag-pd-switcher').options[1].textContent, 'Studio');
+  assert.equal(find('.ag-pd-chat-row'), row);
+  age = '2m';
+  render(next, [next, renamed]);
+  assert.equal(find('.ag-pd-chat-row time').textContent, '2m');
+  const search = find('[type="search"]');
+  search.value = 'del';
+  search.dispatchEvent(new window.Event('input'));
+  const result = find('.ag-pd-chat-row');
+  next.chats[0].waiting = false;
+  render(next, [next, renamed]);
+  assert.equal(find('.ag-pd-chat-row'), result);
+  assert.equal(find('[data-filter="waiting"]'), null);
+  next.chats[1].title = 'Delivered';
+  render(next, [next, renamed]);
+  assert.equal(find('.ag-pd-title').textContent, 'Delivered');
+});
+
+test('Fallback menu forwards model and planner options and dismisses on outside click or room change', t => {
+  const api = {}, calls = [];
+  const variant = { opt: { value: 1 }, effort: 'High' };
+  const planner = { opt: { value: 2 }, plannerOpt: { value: 3 }, effort: 'XHigh' };
+  const activeFamily = { baseName: 'Gemini 4 Neon', variants: [variant] };
+  const fam = { baseName: 'Orchestrator · Carbon', variants: [planner] };
+  const { render, find } = setup(t, { modelEffortPicker: false, modelApi: {
+    discoverModelSelectorApi: () => api,
+    buildModelCatalog: () => ({
+      activeFamily, activeVariant: variant, primaryFamilies: [activeFamily], moreFamilies: [{ fam }],
+    }),
+    pickVariantForFamily: family => family.variants[0],
+    applyModelSelectionOption: (...args) => calls.push(args),
+  } });
+  render(project);
+  const trigger = find('#ag-pd-model-btn');
+  trigger.click();
+  find('[data-ag-pd-model-family="Orchestrator · Carbon"]').click();
+  assert.deepEqual(calls, [[api, planner.opt, planner.plannerOpt]]);
+  assert.equal(find('.ag-pd-model-effort').textContent, 'XHigh');
+  assert.equal(find('#ag-pd-model-menu'), null);
+  trigger.click();
+  find('textarea').click();
+  assert.equal(trigger.getAttribute('aria-expanded'), 'false');
+  trigger.click();
+  assert.ok(find('#ag-pd-model-menu'));
+  render(remote);
+  assert.equal(trigger.getAttribute('aria-expanded'), 'false');
+  assert.equal(find('#ag-pd-model-btn'), null);
+});
+
+test('AC6 manual rows filter, search, open and submit native pin, rename and archive patches', t => {
+  const patches = [], opened = [];
+  const { render, find, window } = setup(t, {
+    onMutateChat: (id, patch) => patches.push([id, patch]), onOpenChat: id => opened.push(id),
+  });
+  const el = render(project);
+  const rows = () => [...el.querySelectorAll('.ag-pd-chat-row')].map(row => row.dataset.cid);
+  assert.deepEqual(rows(), ['b', 'a']);
+  assert.match(el.textContent, /对话 \(2\).*全部.*待确认.*运行中.*已置顶/);
+  for (const [filter, id] of [['pinned', 'b'], ['running', 'b'], ['waiting', 'a']]) {
+    find('[data-filter="' + filter + '"]').click();
+    assert.deepEqual(rows(), [id]);
+  }
+  find('[data-filter="all"]').click();
+  const search = find('[type="search"]');
+  search.value = 'DEL';
+  search.dispatchEvent(new window.Event('input'));
+  assert.deepEqual(rows(), ['b']);
+  find('[data-action="pin"]').click();
+  find('[data-action="rename"]').click();
+  const input = find('.ag-pd-rename');
+  input.value = '  New title  ';
+  input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  find('[data-action="archive"]').click();
+  assert.deepEqual(patches, [['b', { pinned: false }], ['b', { title: 'New title' }], ['b', { archived: true }]]);
+  assert.deepEqual(opened, []);
+  find('.ag-pd-chat-row').click();
+  assert.deepEqual(opened, ['b']);
 });

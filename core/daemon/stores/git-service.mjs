@@ -363,6 +363,10 @@ export function computeRepoFastSignature(repoDir) {
   parts.push(statStamp(mainHeadFile));
   parts.push(statStamp(path.join(gitDir, 'logs', 'HEAD')));
   if (mainRefRel) parts.push(`mref:${mainRefRel}:${statStamp(path.join(gitDir, mainRefRel))}`);
+  // Rewriting a loose ref can leave the heads directory timestamp unchanged.
+  for (const ref of ['refs/heads/main', 'refs/heads/dev', 'refs/heads/master']) {
+    if (ref !== mainRefRel) parts.push(statStamp(path.join(gitDir, ref)));
+  }
   parts.push(statStamp(path.join(gitDir, 'index')));
   parts.push(statStamp(path.join(gitDir, 'packed-refs')));
   parts.push(statStamp(path.join(gitDir, 'refs', 'heads')));

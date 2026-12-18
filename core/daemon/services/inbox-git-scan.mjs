@@ -25,7 +25,9 @@ import {
 import {
   getProtectedBranchesForRepo, getRealPathPreserveCase, CASE_INSENSITIVE_FS,
 } from '../../shared/git-paths.mjs';
+import { INBOX_SCHEMA_VERSION, VALID_COLLISION_MODES, formatCollisionBranchesSummary } from './inbox-format.mjs';
 import { buildEvidenceReceipt } from './receipt-service.mjs';
+import { redactCommandText } from './receipt-transcript.mjs';
 import { sanitizeInline } from '../../shared/sanitize.mjs';
 
 export const GIT_SCAN_TTL_MS = 20_000;
@@ -61,6 +63,33 @@ export { createConcurrencyLimiter, readAuthorizedProjectCatalog };
 export const sha1Short = (text, len = 16) => hashPrefix(text, len);
 
 const defaultGitLimiter = createConcurrencyLimiter(MAX_GIT_CONCURRENCY);
+
+export function formatDeliverableBrief(rawText, maxLen = 140) {
+  if (typeof rawText !== 'string' || maxLen <= 0) return '';
+  const prose = rawText.slice(0, 8192)
+    .replace(/(```|~~~)[\s\S]*?(?:\1|$)/g, ' ')
+    .split(/^[ \t]*#{1,6}[ \t]*(?:凭据|evidence\b)/im, 1)[0]
+    .replace(/`+[^`\n]*(?:`+|$)/gm, ' ')
+    .replace(/\[([^\]\n]+)\]\([^)\n]*\)/g, '$1')
+    .replace(/(?:file:\/\/|https?:\/\/|[a-z]:[\\/]|~?\/(?:Users|home|private|var|tmp|opt)\/|(?:^|[\s(])\/)[^\s，。；！？)）]*/gim, ' ')
+    .replace(/\+\d+\s*\/\s*-\d+|\b\d+\s+(?:ahead|files?)\b|\bno_tests\b/gi, '')
+    .replace(/\(\s*\)|\*\*|^[ \t]*(?:#{1,6}|[-*>]|\d+[.)])\s+/gm, '')
+    .split(/\r?\n/).map(line => line.replace(/^[\s·|]+|[\s·|]+$/g, ''))
+    .filter(line => /[\p{L}\p{N}]/u.test(line)).join(' ')
+    .replace(/\s+/g, ' ').replace(/ +([，。！？])/g, '$1');
+  const sentences = prose.split(/(?<=[。！？])|(?<=[.!?])(?=\s)/u, 2);
+  return redactCommandText(sentences.join(''), maxLen);
+}
+
+async function commitBrief(readGit, dir, unapplied, base) {
+  // Restrict log to '+' commits so a newer cherry-picked subject cannot mask the actual change.
+  const log = await readGit(dir, ['log', '-n', '2', '--format=%s', '--no-walk=unsorted', ...unapplied.slice(-2).reverse()]);
+  const subjects = log.ok ? log.stdout.split('\n') : [];
+  const subject = subjects.map(text => formatDeliverableBrief(
+    text.replace(/^[a-z]+(?:\([^)]+\))?!?:\s*/i, ''), 96
+  )).find(Boolean);
+  return (subject ? `已完成：${subject}，` : '改动已就绪，') + '等待确认合入 ' + sanitizeInline(base, 30);
+}
 
 function statMtimeMs(filePath) {
   try {
@@ -254,6 +283,58 @@ function buildCollisionClusters(rawPairs, valid, { mainReal, repoEntry, now }) {
 
   collisions.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0) || a.id.localeCompare(b.id));
   return collisions;
+}
+
+// Resolve the active conversation at projection time, outside the shared Git cache.
+export function buildCollisionItems(gitScan, convoById, activeConversationCids, now) {
+  const items = [];
+
+  for (const col of gitScan?.collisions || []) {
+    const branches = Array.isArray(col.collisionBranches) ? col.collisionBranches : [];
+    const shown = col.collisionFiles.slice(0, 4);
+    const more = col.collisionFiles.length > 4 ? ` +${col.collisionFiles.length - 4}` : '';
+    const branchesTxt = formatCollisionBranchesSummary(branches);
+    const colBoundCids = Array.isArray(col.boundCids) ? col.boundCids : [];
+    const activeColCid = colBoundCids.find((id) => activeConversationCids.has(id)) || '';
+    const resolvedCid = activeColCid || col.cid || colBoundCids[0] || '';
+    const convo = resolvedCid ? convoById.get(resolvedCid) : null;
+    const titleSuffix = branches.length > 2 ? ` (${branches.length} branches)` : '';
+    items.push({
+      schema: INBOX_SCHEMA_VERSION,
+      id: col.id,
+      fingerprint: col.fingerprint,
+      kind: 'swarm_alert',
+      priority: 78,
+      cid: resolvedCid,
+      parentCid: convo?.parentConversationId || '',
+      title: `${col.project || 'Repo'} · Worktree Collision${titleSuffix}`,
+      project: col.project || '',
+      repoRoot: col.repoRoot || '',
+      worktreePath: col.worktreePath || '',
+      branch: col.branch || '',
+      summary: `${branchesTxt} overlap on ${shown.join(', ')}${more}`,
+      receiptSummary: null,
+      updatedAt: col.updatedAt || now,
+      actions: [
+        ...(resolvedCid ? [{ id: 'jump', label: 'Open Chat', shortcut: 'Enter' }] : []),
+        { id: 'receipt', label: 'Receipt', shortcut: 'r' },
+        { id: 'dismiss', label: 'Dismiss', shortcut: 'd' },
+      ],
+      meta: {
+        alertType: 'collision',
+        collisionBranches: branches.slice(0, 12),
+        collisionFiles: col.collisionFiles.slice(0, 16),
+        ...(Number(col.collisionPairCount) > 0 ? { collisionPairCount: Number(col.collisionPairCount) } : {}),
+        ...(Array.isArray(col.collisionPairs) && col.collisionPairs.length > 0
+          ? { collisionPairs: col.collisionPairs.slice(0, 8) }
+          : {}),
+        ...(VALID_COLLISION_MODES.has(col.collisionMode) ? { collisionMode: col.collisionMode } : {}),
+        ...(col.projectId ? { projectId: col.projectId } : {}),
+      },
+    });
+  }
+
+  return items;
 }
 
 function runReadOnlyGit(absDir, args, { execGit = execGitStrict, limiter = defaultGitLimiter, timeoutMs = 2500 } = {}) {
@@ -548,7 +629,7 @@ async function scanSingleRepoAsync(repoEntry, convWtMap, opts = {}) {
     if (receiptBudgetRef.remaining <= 0) break;
     if (item.wt.locked || item.wt.detached || !item.branch) continue;
     if (item.wt.isProtected || protectedBranches.has(item.branch) || item.branch === baseBranch) continue;
-    if (item.dirtyCount > 0 || item.ahead <= 0) continue;
+    if (item.statusFailed || item.dirtyCount > 0 || item.ahead <= 0 || !item.committedPaths.length) continue;
 
     receiptBudgetRef.remaining -= 1;
     let receipt = null;
@@ -570,6 +651,27 @@ async function scanSingleRepoAsync(repoEntry, convWtMap, opts = {}) {
     if (!receipt?.ok) continue;
     if (!receipt.landEligibility?.canLand) continue;
     if (!SHA40_RE.test(String(receipt.headSha || ''))) continue;
+
+    const base = receipt.baseBranch || baseBranch;
+    const baseRef = 'refs/heads/' + base;
+    const cherry = await readGit(mainReal, ['cherry', baseRef, receipt.headSha]);
+    if (!cherry.ok) {
+      scanFailed = true;
+      scanError ||= 'git_cherry_failed';
+      continue;
+    }
+    const unapplied = Array.from(cherry.stdout.matchAll(/^\+ ([a-f0-9]{40})$/gm), match => match[1]);
+    if (!unapplied.length) continue;
+    // A squash may have different patch IDs yet leave the two tip trees identical.
+    if (receipt.behind > 0) {
+      const diff = await readGit(mainReal, ['diff', '--quiet', baseRef, receipt.headSha, '--']);
+      if (diff.ok) continue;
+      if (diff.code !== 1) {
+        scanFailed = true;
+        scanError ||= 'git_diff_failed';
+        continue;
+      }
+    }
 
     const wtNorm = normalizeRealPath(item.realPath);
     const id = `landable:${sha1Short(`${normalizeRealPath(mainReal)}::${wtNorm}`, 16)}`;
@@ -602,6 +704,7 @@ async function scanSingleRepoAsync(repoEntry, convWtMap, opts = {}) {
       recentWriteMs: Number(item.recentWriteMs || 0), project: repoEntry.name,
       projectId: repoEntry.id, repoRoot: mainReal, worktreePath: item.realPath,
       branch: receiptSummary.branch, receiptSummary,
+      deliverableSummary: await commitBrief(readGit, mainReal, unapplied, base),
       updatedAt: Number(receipt.headCommitTs || item.updatedAt || 0),
     });
   }

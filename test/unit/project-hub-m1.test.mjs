@@ -10,7 +10,8 @@ import {
   isValidInstanceKey, parseInstanceKey, sanitizeProjectHubPrefs, setProjectHubCategory, validateProjectHubPrefs,
 } from '../../studio/shared/project-hub-schema.mjs';
 import {
-  classifyHubConversation, detectRecurringRoutineSeries, isCoreProjectChat,
+  classifyHubConversation, detectRecurringRoutineSeries, isCoreProjectChat, isFreshReportChat,
+  projectHubSeriesKey, REPORT_WINDOW_SEC,
 } from '../../studio/shared/project-hub-classifier.mjs';
 import { sanitizeStudioPrefs } from '../../studio/shared/prefs-schema.mjs';
 import { loadStudioPrefs, saveStudioPrefs, saveStudioPrefsAsync } from '../../core/daemon/prefs-bundle.mjs';
@@ -26,7 +27,7 @@ const machines = () => [
 ];
 const cid = (host, n) => 'rc~' + host + '~00000000-0000-0000-0000-' + String(n).padStart(12, '0');
 const chat = (summary, extra) => ({ summary, projectId: 'repo', ...extra });
-const unread = { annotations: { markedAsUnread: true } };
+const unread = { annotations: { markedAsUnread: true }, lastModifiedTime: Math.floor(Date.now() / 1000) };
 const waiting = { waitingSteps: [{ stepIndex: 7 }] };
 function stateOf(summaries, projects = [local, home, lab], indexes = {}) {
   return { sidebarProjects: { projects }, trajectorySummaries: { summaries, indexes } };
@@ -165,7 +166,7 @@ test('AC1 recurring hints respect host boundaries, manual runs and series > inst
   const run = snapshot.projects[0].chats[0], manual = snapshot.projects[2].chats[0];
   assert.equal(classifyHubConversation(manual, { snapshot }).visibility, 'core');
   assert.equal(classifyHubConversation(run, { snapshot }).origin, 'inferred');
-  assert.ok(isCoreProjectChat(run, snapshot));
+  assert.equal(isCoreProjectChat(run, snapshot), false);
   const prefs = { ...DEFAULT_PROJECT_HUB, groups: [{ id: 'g', members: ['local::repo', 'rc~home::repo'] }] };
   const group = setProjectHubCategory(prefs, 'group', 'g', 'routine');
   assert.equal(isCoreProjectChat(run, snapshot, group), false);
@@ -180,16 +181,52 @@ test('AC1 recurring hints respect host boundaries, manual runs and series > inst
   assert.equal(undo.rev, 4);
 });
 
+test('SNR2 scheduled projects need two live chats and eval prompts need repetition or a smoke signal', () => {
+  const prompt = 'You are a senior systems archaeologist...';
+  const snapshot = projectMultideviceState({ state: stateOf({
+    a: chat('Earnings'), b: chat('Macro outlook'),
+    [cid('home', 1)]: chat('Inbox'), [cid('home', 2)]: chat('Alerts', { offlineRemoteControlCache: true }),
+    smoke: chat("Reply with exactly 'OK'", { projectId: 'work' }),
+    eval1: chat(prompt, { projectId: 'work' }), eval2: chat(prompt, { projectId: 'work' }),
+    one: chat('You are a helpful editor', { projectId: 'work' }),
+    marked: chat('You are a staff engineer running a smoke test', { projectId: 'work' }),
+  }, [{ ...local, name: 'stock-premarket-brief' }, { ...home, name: 'gmail-twice-daily-triage' },
+    { id: 'work', name: 'Research' }]) });
+  const [scheduled, single, work] = snapshot.projects;
+  for (const run of scheduled.chats) {
+    assert.deepEqual(classifyHubConversation(run, { snapshot }).reasonCodes, ['recurring_project']);
+    assert.equal(isCoreProjectChat(run, snapshot), false);
+  }
+  assert.ok(isCoreProjectChat(single.chats.find(c => !c.offlineCache), snapshot));
+  const group = { ...DEFAULT_PROJECT_HUB, groups: [{ id: 'g', members: ['local::repo', 'rc~home::repo'] }] };
+  assert.ok(isCoreProjectChat(scheduled.chats[0], snapshot, setProjectHubCategory(group, 'group', 'g', 'core')));
+  assert.equal(work.chats.length, 5);
+  for (const run of work.chats) {
+    if (run.id === 'one') {
+      assert.ok(isCoreProjectChat(run, snapshot));
+      continue;
+    }
+    assert.deepEqual(classifyHubConversation(run, { snapshot }), {
+      visibility: 'routine', origin: 'inferred', executionKind: 'eval_or_smoke',
+      confidence: 0.85, reasonCodes: ['smoke_or_eval'],
+    });
+    const prefs = setProjectHubCategory(DEFAULT_PROJECT_HUB, 'series', projectHubSeriesKey(run), 'core');
+    assert.ok(isCoreProjectChat(run, snapshot, prefs));
+  }
+});
+
 const { code: bundle } = await buildUserCustomJs({ writeToRepo: false });
 
-function desktop(t, summaries, { locations = machines(), filterBy = ['pinned', 'env:local'], prefs, bridge, i18n = false } = {}) {
+function desktop(t, summaries, {
+  locations = machines(), filterBy = ['pinned', 'env:local'], prefs, bridge, i18n = false, projects,
+} = {}) {
   const { window } = new JSDOM(
     '<aside class="bg-sidebar"><button data-testid="automations-button"></button>' +
     '<button data-testid="customize-sidebar-button"></button><div data-testid="conversation-list-sidebar"></div></aside>',
     { url: 'https://127.0.0.1/', runScripts: 'outside-only', pretendToBeVisual: true }
   );
   const doc = window.document, find = selector => doc.querySelector(selector);
-  const calls = [], state = stateOf(summaries);
+  const calls = [], state = stateOf(summaries, projects);
   const controls = {
     locations, filterBy,
     toggleFilter(key) {
@@ -262,14 +299,14 @@ test('AC4 online menu is idempotent, shows background approvals and closes on Es
   assert.equal(find('.ag-sb-env-trigger .is-waiting'), null);
 });
 
-test('V2 online-only sidebar, cockpit, queue and terminal view omit offline, unknown and cached rows', t => {
+test('V2 online-only sidebar, Cockpit and Rooms omit offline, unknown and cached chats', t => {
   const summaries = {
     here: chat('Local report', unread), [cid('home', 1)]: chat('Home work', waiting),
     [cid('lab', 1)]: chat('Disconnected', waiting), [cid('other', 1)]: { summary: 'Unresolved', ...waiting },
     [cid('home', 2)]: chat('Cached', { ...unread, offlineRemoteControlCache: true }),
     [cid('home', 3)]: { summary: 'Cached standalone', offlineRemoteControlCache: true },
   };
-  const { doc, find, nav, controls, sync } = desktop(t, summaries, { i18n: true });
+  const { find, nav, controls, sync } = desktop(t, summaries, { i18n: true });
   find('.ag-sb-env-trigger').click();
   const bar = find('#ag-sb-env-bar');
   assert.equal(bar.getAttribute('aria-label'), '终端筛选');
@@ -279,27 +316,90 @@ test('V2 online-only sidebar, cockpit, queue and terminal view omit offline, unk
   assert.doesNotMatch(bar.textContent, /台离线|lab-6750gre|机器筛选/);
   nav.click();
   const view = find('#ag-claude-projects-view');
-  assert.deepEqual([...view.querySelectorAll('[data-view]')].map(b => b.textContent), ['驾驶舱', '队列', '按终端']);
+  assert.equal(view.querySelector('[data-view], .ag-proj-strip'), null);
   assert.equal(view.querySelector('.ag-hub-offline'), null);
   assert.equal(view.querySelectorAll('.ag-hub-terminal-section').length, 2);
   assert.equal(view.querySelector('[data-kind="report"]').dataset.cid, 'here');
   const excluded = /按机器|lab-6750gre|Disconnected|Unresolved|Cached|离线归档|离线缓存/;
   assert.doesNotMatch(view.textContent, excluded);
-  for (const key of ['queue', 'machines']) {
-    find('[data-view="' + key + '"]').click();
+  assert.deepEqual([...view.querySelectorAll('.ag-hub-terminal-section')].map(el => el.dataset.terminalId),
+    ['local', 'rc~home']);
+  assert.equal(view.querySelectorAll('.ag-hub-dec-card').length, 2);
+  assert.equal(find('.ag-hub-dec-card[data-kind="approval"]').dataset.cid, cid('home', 1));
+  for (const [terminal, id] of [['local', 'here'], ['rc~home', cid('home', 1)]]) {
+    find('[data-terminal-id="' + terminal + '"] .ag-hub-card').click();
     assert.doesNotMatch(view.textContent, excluded);
-    assert.equal(view.querySelectorAll('[data-ag-chat-id]').length, 2);
-    assert.equal(find('[data-filter="waiting"] b').textContent, '1');
-    assert.equal(find('[data-filter="unread"] b').textContent, '1');
+    assert.deepEqual([...view.querySelectorAll('.ag-ledger-entry')].map(el => el.dataset.cid), [id]);
+    find('.ag-ledger-header button').click();
   }
-  assert.deepEqual([...doc.querySelectorAll('.ag-proj-machine')].map(el => el.dataset.machineId), ['local', 'rc~home']);
   controls.locations[1].availability = 'offline';
   sync();
-  assert.equal(find('[data-machine-id="rc~home"]'), null);
   assert.equal(find('#ag-sb-env-bar'), null);
-  find('[data-view="hub"]').click();
   assert.equal(find('[data-terminal-id="rc~home"]'), null);
   assert.equal(find('.ag-hub-dec-card[data-kind="approval"]'), null);
+});
+
+test('SNR1 the strip, blue dot and remote peek share the inclusive 24h cutoff while old waits stay amber', t => {
+  const now = Math.floor(Date.now() / 1000);
+  assert.equal(REPORT_WINDOW_SEC, 86400);
+  assert.equal(isFreshReportChat({ lastSec: 0 }, 1), false);
+  assert.equal(isFreshReportChat({ lastSec: now - 86400 }, now), true);
+  assert.equal(isFreshReportChat({ lastSec: now - 86400 }, now + 0.01), false);
+  const { find, nav, sync, window } = desktop(t, {});
+  let clockMs = now * 1000;
+  t.mock.method(window.Date, 'now', () => clockMs);
+  const dot = find('.ag-proj-nav-report-dot');
+  const toast = () => find('#ag-projects-float-toast');
+  const old = { [cid('home', 1)]: chat('Old', { ...unread, lastModifiedTime: now - 25 * 3600 }) };
+  sync(old);
+  assert.ok(dot.hidden);
+  assert.equal(toast(), null);
+  const fresh = { ...old, [cid('home', 2)]: chat('At cutoff', { ...unread, lastModifiedTime: now - 86400 }) };
+  sync(fresh);
+  assert.equal(dot.hidden, false);
+  assert.match(toast().textContent, /report/i);
+  toast().querySelector('button').click();
+  assert.equal(find('.ag-hub-dec-card[data-kind="report"]').dataset.cid, cid('home', 2));
+  assert.equal(find('.ag-hub-dec-unread'), null);
+  clockMs++;
+  sync();
+  assert.ok(dot.hidden);
+  assert.equal(find('.ag-hub-dec-card[data-kind="report"]'), null);
+  nav.click();
+  sync({ ...old, [cid('home', 3)]: chat('Blocking', { ...waiting, lastModifiedTime: now - 16 * 86400 }) });
+  assert.equal(find('.ag-proj-nav-badge').textContent, '1');
+  assert.match(toast().textContent, /approval/i);
+  nav.click();
+  assert.equal(find('.ag-hub-dec-card[data-kind="report"]'), null);
+  assert.equal(find('.ag-hub-dec-card[data-kind="approval"]').dataset.cid, cid('home', 3));
+});
+
+test('SNR2 inferred noise skips the strip, dot and peek while core overrides and real waits surface', t => {
+  const prompt = 'You are a senior systems archaeologist...';
+  for (const [name, title, other] of [
+    ['stock-premarket-brief', 'Banks', 'Asia outlook'],
+    ['gmail-twice-daily-triage', 'Inbox', 'Follow-ups'],
+    ['Research', "Reply with exactly 'OK'", 'Notes'],
+    ['Research', prompt, prompt],
+  ]) {
+    const projects = [{ ...home, name }];
+    const id = cid('home', 1);
+    const reports = { [id]: chat(title, unread), [cid('home', 2)]: chat(other) };
+    const ui = desktop(t, {}, { projects });
+    ui.sync(reports);
+    assert.ok(ui.find('.ag-proj-nav-report-dot').hidden, name);
+    assert.equal(ui.find('#ag-projects-float-toast'), null);
+    ui.nav.click();
+    assert.equal(ui.find('.ag-hub-dec-card'), null);
+    ui.sync({ ...reports, [id]: chat(title, { ...waiting, lastModifiedTime: 1 }) });
+    assert.equal(ui.find('.ag-proj-nav-badge').textContent, '1');
+    assert.equal(ui.find('.ag-hub-dec-card[data-kind="approval"]').dataset.cid, id);
+    const prefs = { projectHub: setProjectHubCategory(DEFAULT_PROJECT_HUB, 'instance', 'rc~home::repo', 'core') };
+    const override = desktop(t, reports, { projects, prefs });
+    assert.equal(override.find('.ag-proj-nav-report-dot').hidden, false);
+    override.nav.click();
+    assert.equal(override.find('.ag-hub-dec-card[data-kind="report"]').dataset.cid, id);
+  }
 });
 
 test('AC5 global badge outranks reports and excludes offline, unknown, cached and routine noise', t => {
@@ -320,10 +420,9 @@ test('AC5 global badge outranks reports and excludes offline, unknown, cached an
   assert.ok(!badge.hidden && dot.hidden);
   nav.click();
   assert.equal(find('#ag-claude-projects-view').dataset.agProjView, 'hub');
-  find('[data-view="queue"]').click();
-  assert.ok(find('[data-ag-chat-id="' + cid('home', 3) + '"]'));
-  assert.ok(find('[data-ag-chat-id="second"]'));
-  assert.equal(find('[data-ag-chat-id="' + cid('lab', 1) + '"]'), null);
+  assert.ok(find('.ag-hub-dec-card[data-cid="' + cid('home', 3) + '"]'));
+  assert.ok(find('.ag-hub-dec-card[data-cid="second"]'));
+  assert.equal(find('.ag-hub-dec-card[data-cid="' + cid('lab', 1) + '"]'), null);
 });
 
 test('AC5 cold start seeds remote events, new approvals and reports peek only outside scope with Hub closed', t => {
@@ -374,35 +473,41 @@ test('AC2 AC6 bulk triage persists through desktop RPC, keeps approvals, expands
     },
   });
   nav.click();
-  find('[data-view="queue"]').click();
-  assert.match(find('.ag-proj-routine-banner').textContent, /3/);
+  assert.match(find('.ag-hub-routine-banner').textContent, /3/);
   find('[data-routine="confirm"]').click();
-  assert.equal(find('.ag-proj-routine-banner'), null);
+  assert.equal(find('.ag-hub-routine-banner'), null);
   assert.equal(saves[0].projectHub.categories.length, 1);
   assert.equal(window.__agyStudioPrefs.get().projectHub.rev, 1);
-  assert.equal(find('[data-ag-chat-id="one"]'), null);
-  assert.ok(find('[data-ag-chat-id="three"]'));
-  assert.ok(find('[data-ag-chat-id="manual"]'));
-  assert.match(find('.ag-proj-routine').textContent, /\(2\)/);
-  find('.ag-proj-routine .ag-proj-toggle').click();
-  assert.ok(find('.ag-proj-routine [data-ag-chat-id="one"]'));
+  const nodes = find => [...find('.ag-ledger-body').querySelectorAll('.ag-ledger-entry')].map(el => el.dataset.cid).sort();
+  assert.ok(find('.ag-hub-dec-card[data-cid="three"]'));
+  find('.ag-hub-card').click();
+  assert.deepEqual(nodes(find), ['manual']);
+  find('.ag-ledger-header button').click();
+  assert.match(find('.ag-hub-routine-strip').textContent, /\(1\)/);
+  find('.ag-hub-routine-strip > button').click();
+  find('.ag-hub-routine-row button').click();
+  assert.deepEqual(nodes(find), ['one', 'three', 'two']);
+  assert.ok(find('.ag-ledger-entry[data-cid="three"] [data-status="waiting"]'));
+  find('.ag-ledger-header button').click();
   const reload = desktop(t, summaries, { prefs: loadStudioPrefs(opts) });
   reload.nav.click();
-  reload.find('[data-view="queue"]').click();
-  assert.ok(reload.find('.ag-proj-routine'));
-  assert.equal(reload.find('[data-ag-chat-id="one"]'), null);
-  reload.find('.ag-proj-routine .ag-proj-toggle').click();
-  reload.find('[data-routine="restore"]').click();
-  assert.equal(reload.find('.ag-proj-routine'), null);
-  assert.ok(reload.find('[data-ag-chat-id="one"]'));
+  assert.match(reload.find('.ag-hub-routine-strip').textContent, /\(1\)/);
+  assert.equal(reload.find('.ag-hub-routine-row'), null);
+  reload.find('.ag-hub-routine-strip > button').click();
+  reload.find('.ag-hub-routine-row button:last-child').click();
+  assert.match(reload.find('.ag-hub-routine-strip').textContent, /\(0\)/);
+  reload.find('.ag-hub-card').click();
+  const restored = ['manual', 'one', 'three', 'two'];
+  assert.deepEqual(nodes(reload.find), restored);
   find('#ag-projects-float-toast button').click();
-  assert.equal(find('.ag-proj-routine'), null);
-  assert.ok(find('[data-ag-chat-id="one"]'));
+  assert.match(find('.ag-hub-routine-strip').textContent, /\(0\)/);
+  find('.ag-hub-card').click();
+  assert.deepEqual(nodes(find), restored);
+  find('.ag-ledger-header button').click();
   assert.deepEqual(loadStudioPrefs(opts).projectHub, { ...DEFAULT_PROJECT_HUB, rev: 2 });
   find('[data-routine="dismiss"]').click();
   nav.click();
   nav.click();
-  find('[data-view="queue"]').click();
-  assert.equal(find('.ag-proj-routine-banner'), null);
+  assert.equal(find('.ag-hub-routine-banner'), null);
   assert.equal(saves.length, 2);
 });
