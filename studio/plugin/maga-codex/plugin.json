@@ -1,8 +1,8 @@
 {
   "name": "maga-codex",
-  "displayName": "AGY Studio · Codex Review",
+  "displayName": "AGY Studio · Codex Exec & Review",
   "version": "1.0.0",
-  "description": "Optional read-only cross-family backend code review via local OpenAI Codex CLI with relay repo allowlist and orphan-proof process cleanup.",
+  "description": "Worktree-isolated non-UI coding (codex_exec / codex_resume) and read-only cross-family review (codex_review) via local OpenAI Codex CLI with relay repo allowlist and orphan-proof process cleanup.",
   "extensions": {
     "dev.agy-studio": {
       "pulse": {

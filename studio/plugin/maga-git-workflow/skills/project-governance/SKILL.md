@@ -1,24 +1,24 @@
 ---
 name: project-governance
-description: Configure AGY Studio Git workflow and project gates when starting a project or onboarding an existing repository.
+description: 新建项目或接入已有仓库时，配置 AGY Studio 的 Git 工作流和项目门禁。
 ---
 
-# AGY Studio Project Governance
+# AGY Studio 托管插件套件 · 项目治理（`project-governance`）
 
-Choose a workflow mode for the repository and adjust individual gates to match the work. Use **Settings → Git Workflow** to set or clear a project override. Studio integrations can read policy with `getGitWorkflowPolicy`, update it with `setGitWorkflowPolicy`, or initialize a new repository with `initProjectGit`.
+在 **设置 → Git 工作流** 中设置或清除项目级覆盖。集成方用 `getGitWorkflowPolicy` 查询策略、`setGitWorkflowPolicy` 更新策略、`initProjectGit` 初始化仓库。
 
-| Mode | Git workflow |
+| 模式 | 修改范围 |
 | --- | --- |
-| `observe` | Allow routine edits in the current checkout. Irreversible-operation guards and secret scanning still apply. |
-| `protect-main` | Route changes off protected branches. |
-| `worktree-only` | Route changes into linked worktrees and keep the primary checkout stable. Use this mode when it runs a live daemon. |
+| `observe` | 允许在当前检出目录日常编辑，仍检查无法撤销的操作与敏感信息。 |
+| `protect-main` | 在受保护分支之外修改。 |
+| `worktree-only` | 保持主检出目录停留在稳定分支（如 `main` 或运行常驻服务的集成分支），所有修改均在 `<repo>-wt/<slug>` 工作树完成。主目录运行常驻服务时选用此模式。 |
 
-| Gate | Values |
+| 门禁 | 取值与作用 |
 | --- | --- |
-| `review` | `inherit` follows the global Opus Gate setting. `off`, `semi`, and `auto` select the project review mode. |
-| `shellLocks` | `hook` enforces shell locks in the hook. `launcher` delegates shell locks to the project launcher. |
-| `remoteKill` | `guarded` applies the shared-host cleanup guard. `dedicated` permits broader cleanup on a dedicated host. |
+| `review` | `inherit` 继承全局 Opus 审查设置。`off`、`semi`、`auto` 分别指定关闭、半自动和自动审查。 |
+| `shellLocks` | `hook` 由钩子执行命令锁，`launcher` 交给项目启动器。 |
+| `remoteKill` | `guarded` 启用共享主机清理保护，`dedicated` 允许在专用主机上扩大清理范围。 |
 
-New project entries default to `review: off` and `shellLocks: launcher` in `observe` mode, or `review: inherit` and `shellLocks: hook` in the other modes. The remote cleanup default is `guarded`.
+新项目在 `observe` 下默认 `review: off`、`shellLocks: launcher`，其余模式默认 `review: inherit`、`shellLocks: hook`。远程清理均默认 `guarded`。
 
-To update a single gate, pass `dirPath` and a `gatesPatch` object such as `{ "review": "semi" }` to `setGitWorkflowPolicy`. To clear the project override, pass `mode: 'default'`. Use `localOnlyPaths` to list project-relative scratch files or directories that can be edited locally.
+单独更新门禁时，向 `setGitWorkflowPolicy` 传入 `dirPath` 和 `gatesPatch`（如 `{ "review": "semi" }`）。传 `mode: 'default'` 清除项目覆盖。用 `localOnlyPaths` 列出允许本地编辑的临时文件或目录，路径相对于项目根目录。

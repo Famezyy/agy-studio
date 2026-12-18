@@ -1,91 +1,101 @@
 ---
 name: maga-delegate
-description: Seamless parallel & clean-context subagent playbook (scout, runner, worker) with Orchestrator two-phase delegation, clean-context run->fix offloading, workspace boundaries, and concise receipts.
+description: 按 Orchestrator 两阶段分工并行派发 `scout`、`runner`、`worker`，隔离运行修复循环的上下文，明确工作区边界和精简回执要求。
 ---
 
-# MAGA Seamless Subagent Delegation (`maga-delegate`)
+# AGY Studio 托管插件套件 · 子智能体协同（`maga-delegate`）
 
-Choose by communication topology: route independent one-way parallel fan-out returning to the coordinator through `invoke_subagent` (normally `2–6` parallel slices, soft cap `8`; independent lane count alone never switches topology). Open `swarm` for `>=3` lanes needing shared-board cross-pollination or architecture synthesis, for `opus-gate` checkpoints, or on explicit user `/swarm`. Pin `model: "gemini-4-neon-high"` by default or `model: "gemini-4-neon-low"` for lightweight read-only research waves. Avoid `workspace: "share"` on repos with gitignored `.env`, datasets, checkpoints, or local venvs.
+按通信拓扑选择工具。独立任务单向扇出、只向协调者回报时用 `invoke_subagent`（通常并行 `2–6` 个切片，软顶 `8`）。`>=3` 条通道需要共享板交流或综合架构时用 `swarm`。`opus-gate` 指定集群审查或用户明确要求 `/swarm` 时也用 `swarm`。禁止仅按通道数切换。默认指定 `model: "gemini-4-neon-high"`，轻量只读调研可用 `model: "gemini-4-neon-low"`。仓库依赖被 Git 忽略的 `.env`、数据集、检查点或本地虚拟环境时禁止 `workspace: "share"`。
 
-Follow the review rules. Keep a single warm `review-carbon` (`model: "gemini-4-carbon-high"`) strictly for Codex-authored code review. Reuse it for follow-ups. Never use Carbon for routine audits or checks.
+按审查门禁只保留一个热态 `review-carbon`（`model: "gemini-4-carbon-high"`），严禁常规审计，仅审 Codex 产物（含合并这些产物的双轨差异）。同波次追问复用，波次结束退役。
 
-## 1. Role Selection & Concurrency Caps
+## 1. 角色与并发
 
-| Role | Model | Max Concurrent | Purpose |
-| :--- | :--- | :--- | :--- |
-| `scout` | `flash` | `6–8` (`2–6` typical) | Read-only Turn-1 parallel recon (paths, styles, callers, history, logs, `search_web` docs, RO SSH) and mechanical provenance facts — one question per scout, **never** `PASS`/`✅`/`APPROVE` verdicts. |
-| `runner` | `inherit` | `1–2` | Single-thread `run->fix` loops (`>=3` tries or heavy logs: remote SSH/container/batch smoke, env debugging, build/test fix loops). Long async waits stay in parent via native timers. |
-| `worker` | `inherit` | `2–6` parallel | Disjoint parallel implementation of UI, glue, tests, or configs with small blast radius and non-overlapping `Owned files`. |
+| 角色 | 模型 | 并发 | 职责 |
+| --- | --- | --- | --- |
+| `scout` | `flash` | 通常 `2–6`，并发上限 `6–8` | 首轮并查路径、样式、调用方、历史、日志、`search_web` 文档或只读 SSH。每人一问，只取证，严禁出具 `PASS`、`✅` 或 `APPROVE`。 |
+| `runner` | `inherit` | `1–2` | 单线程运行修复循环（预计 `>= 3` 次或日志量大），含远程 SSH、容器或批量联调自检、环境排错、构建和测试修复。长异步等待由主会话用原生定时器接管。 |
+| `worker` | `inherit` | `2–6` | 按互斥的 `Owned files` 并行实现小范围 UI、衔接代码、测试或配置。 |
 
-> **Routing & Model Inheritance**: Custom agent YAML `model:` is authoritative (`scout` stays on `flash`; `runner` and `worker` inherit the active parent/executor model). Do **not** rely on `invoke_subagent(Model)` to override a custom agent's declared `model:`. If a parent session is somehow on Claude Opus, subagent delegation triggers a confirmation/guard — avoid running heavy `inherit` workers under Opus main sessions, and use `codex_review` for cross-family backend audits when `maga-codex` is enabled.
+模型以自定义代理 YAML 的 `model` 为准，禁止依赖 `invoke_subagent(Model)` 覆盖。`scout` 固定 `flash`，`runner` 和 `worker` 继承当前主会话或执行器。Claude Opus 主会话派发会触发确认或保护，避免在其下运行重型 `inherit` 任务。启用 `maga-codex` 时可用 `codex_review` 跨模型审查后端。
 
-### Orchestrator Two-Phase Fleet Split
-- **Step-0 Selection** (Step-0 Routing) — Default project chats to Orchestrator (`Gemini 4 Neon (XHigh)` planner -> `High` executor, `scout`-only in planning) and standalone non-project chats to `Gemini 4 Hydrogen (High)`. Direct `Gemini 4 Neon (High)` is optional for trivial single-file edits. Choose at conversation start because the host ignores mid-conversation changes.
-- **Planning Phase**: Dispatch ONLY `scout` (fixed `flash`, read-only) for broad codebase, log, or documentation exploration — **NEVER** dispatch `inherit` roles (`worker` / `runner`) during planning.
-- **Execution Phase**: `worker` and `runner` inherit the active Executor tier (e.g. `Gemini 4 Neon (High)`) cleanly with no nested plan-mode wrapper.
-- **Quality & Final Sign-Off**: Rely on `runner` for real test/environment evidence, `scout` for mechanical read-only provenance facts (never verdicts), cross-family review (`codex_review` / `review-opus`) for code/architecture quality, and optional **Orchestrator Planner Review** (the Planner explicitly writes a hand-back checkpoint in high-stakes plans so the warm-cached Planner verifies results and replies directly).
+### Orchestrator 两阶段切分
 
-**Soft total concurrency cap**: `8` active subagents across turns (`max_depth = 1`; queue excess slices in a follow-up wave when capacity is reached). Never `fork` or dump full chat history; write a self-contained scoped brief.
+- **Step-0 编排切分**。项目默认 Orchestrator（`XHigh->High`，`Gemini 4 Neon (XHigh)` 规划，`High` 执行）。独立会话用 `Gemini 4 Hydrogen (High)`，单文件小改可用 `Gemini 4 Neon (High)`。开局即选定，宿主忽略会话中途的更改。
+- **规划阶段**。仅派只读 `scout` 探查代码、日志和文档，严禁派 `inherit` 角色 `worker` 或 `runner`。
+- **执行阶段**。`worker` 和 `runner` 直接继承当前执行器档位（如 `Gemini 4 Neon (High)`），禁止嵌套规划模式。
+- **质量验收**。`runner` 提供真实测试和环境证据，`scout` 仅核对客观来源，代码与架构交给跨模型审查（`codex_review`、`review-opus`）。高风险计划可显式写入 **Orchestrator 规划者复核** 检查点，交回保有缓存的规划者核验并直接回复。
 
-## 2. Clean-Context Offload & Plan-Time Delegation
+**跨轮总并发软顶 `8`**（`max_depth = 1`），超出部分排入下一波。严禁 `fork` 或倾倒完整聊天历史，每单须独立说明目标和边界。
 
-1. **Independence-Based Fan-Out First (Turn 1)**: Before the first exploratory read, split unknowns into independent questions and dispatch `2–6` orthogonal `flash` `scout`s in ONE parallel `invoke_subagent` turn (one question/boundary/stop-condition per scout — never serialize multiple independent angles into `1` mega-scout). Run any single bounded live localhost probe in the parent concurrently with static `scout`s. Use `1` child only when the remaining work is genuinely one inseparable investigation.
-2. **Certainty Fast-Path & Execution Fan-Out**: Work inline only when the answer is already known or the exact `1–2` target files, change, and verification are deterministic upfront (no unresolved callers, history, logs, or multi-cause bugs; reclassify immediately if an unknown appears). After plan approval on a Neon executor, split disjoint UI/glue/test/config edits into `2–6` parallel `worker` slices in ONE turn (low blast radius, easy rollback), offload predictable test/env/SSH loops to `runner` before failure, and route bounded non-UI logic to `codex_exec` (single writer per worktree).
-3. **Plan-Time Delegation** — At `exit_plan_mode`, declare `Execution owner: High` (or `High | Codex` when `codexExecEnabled` is active), `Parallel: none | invoke_subagent (2-6 parallel slices, soft cap 8) | swarm (>=3 shared-board)`, and `Verify: exact host/test command or live observation`. Name each delegated role, target paths, and pass criteria in the steps; mentioning `scout` or `runner` never replaces assigning `Execution owner`.
-   - **Plan-Time Owner Lane Split**: Separate owner from parallelism. A single Codex writer is a valid `Single` lane (`Lane: Single (High | Codex) | Dual(--base)`); use `Dual(--base)` when `>= 3` files split across genuinely independent Codex backend and Gemini UI/glue tracks (keep `<3`-file glue, UI/CSS, and `AGENTS.md` on Gemini).
-4. **Offload Single-Thread Dirty Loops (`runner`)**: Even on the critical path with concurrency=1, offload any step expected to take `>=3` run->fix iterations or produce verbose build/SSH/container logs to `runner`. Let it iterate (stuck-loop guard: **6 stuck iterations / 25 min** without forward stage progress; multi-stage probes continue while producing new evidence) and return only the green command, harness diff, and **Learned Env Facts**.
-   - **Re-dispatch cap**: If `runner` fails `BLOCKED`, parent may adjust the brief using its `Learned Env Facts` and re-dispatch **at most once** before deciding inline or escalating to the user.
-   - **Context pressure / research offload**: When main context grows heavy (`>= 200k` / `300k`) or the user asks for side-by-side branch/doc research, immediately spawn `scout`.
-5. **Critical-Path Local + Sidecar Parallel**: Keep truly local 1–2 step deterministic edits in the main thread while fanning out `scout`s / `worker`s in parallel. Never fall back to skipping delegation on non-trivial exploratory or iterative work.
-6. **Trust, Reuse & Passive Wakeup**: Trust authoritative `scout` receipts (`file:line`) without duplicating reads; reuse idle subagents via `send_message` for closely related follow-ups only within the **Reuse Cap** below. Never poll active subagents via repeated `manage_subagents("list")` + `schedule` loops — end your turn so passive wakeup delivers child messages automatically.
-7. **Full-Scope Retrospective Fan-Out (`scout`)**: For open-ended retrospectives or multi-run analyses, anchor the full `baseline -> HEAD` scope up front and fan out `scout`s over independent slices rather than narrowing prematurely to only the latest run or commit.
-8. **Wave Slicing, Sign-Off & Review-Fix Test Discipline**: Slice multi-wave work into single-wave PRs (`<= 15` files) instead of multi-area mega-diffs. Never dispatch implementation `worker`s before user sign-off on the plan/direction. During review-fix loops, run targeted affected test files and save full-suite runs for pre-land verification.
+## 2. 拆分与派发
 
-## 3. Workspace & Shared-Safety Boundaries
+1. **首轮先拆未知项**。首次探索读取前，按独立问题同轮并行调用 `invoke_subagent` 派 `2–6` 个 `flash` 探查员。涉及 `>=3` 个未知文件时拆给 `2–4` 个 `scout`。每人一个问题、范围和停止条件，严禁将独立问题塞给单人串查。仅在剩余调查确实无法拆分时用一个子智能体。单次受限本地实时探测由主会话并行执行。
+2. **确定性直办**。已知答案，或明确 `1–2` 个目标文件、改法和验证且无调用方、历史、日志或多因缺陷疑点时，可由主会话直办。发现未知项立即重分。用户批准计划后，Neon 执行器将独立 UI、衔接代码、测试和配置同轮派给 `2–6` 个 `worker`，便于回滚。可预见的测试、环境或 SSH 循环提前派 `runner`。边界明确的非 UI 逻辑派 `codex_exec`，每工作树限一个写入者。
+3. **计划声明**。`exit_plan_mode` 时写明 `Execution owner: High`（启用 `codexExecEnabled` 时可写 `Execution owner: High | Codex`）、`Parallel: none | invoke_subagent (2-6 parallel slices, soft cap 8) | swarm (>=3 shared-board)` 和 `Verify: exact host/test command or live observation`。逐步注明角色、目标路径、通过条件以及实际验证命令或观察项。仅提及 `scout` 或 `runner` 不代表已分配 `Execution owner`。
+   - 负责人和并行方式分开选。按 `Lane: Single (High | Codex) | Dual(--base)` 声明。单个 Codex 写入者也可用 `Single`。`>= 3` 个文件确能分成独立的 Codex 后端与 Gemini UI 或衔接通道时用 `Dual(--base)`。少于 3 个文件的衔接改动、UI/CSS 和 `AGENTS.md` 留给 Gemini。
+4. **独立运行修复**。即使关键路径并发为 1，预计 `>= 3` 次运行修复或大量构建、SSH、容器日志时也派 `runner`。多阶段探测有新证据可继续，停滞 `6` 次迭代或 `25` 分钟即停。成功只回传通过命令、支撑文件差异和 `Learned Env Facts`。若 `BLOCKED`，主会话按实测环境信息调整工单后最多重派一次，再自行处理或升级给用户。
+5. **主线并行**。主会话处理本地 `1–2` 步确定性修改，同时并派 `scout` 或 `worker`。不得跳过复杂探索或迭代的分工。主上下文压力大（`>= 200k` / `300k`）或用户要求并排调研分支或文档时立即派 `scout`。
+6. **复用与唤醒**。信任有 `file:line` 的已核实回执，避免重复读取。仅在下述复用上限内通过 `send_message` 唤醒空闲子智能体追问紧密相关事项。结束回合等待被动唤醒，禁止反复调用 `manage_subagents("list")` 和 `schedule` 轮询。
+7. **完整复盘**。开放式复盘或多次运行分析先锁定 `baseline -> HEAD` 全范围，再并派 `scout` 分查，禁止过早缩至最近一次运行或提交。
+8. **波次与签核**。多波工作拆成单波 PR（每个 `<= 15` 个文件）。用户批准计划或方向前严禁派实施 `worker`。审查修复轮间仅跑受影响测试文件，全量留到合入前。
 
-- **Default `Workspace: 'inherit'`**: `scout` and `runner` MUST default to `'inherit'`. Only use `Workspace: 'share'` when `>=2` `worker`s must run parallel colliding builds, because `share` does NOT copy gitignored files (`.env`, `ENV.md`, data/ckpt symlinks, local venvs) — `share` workers must return patch/commit info for parent integration.
-- **Two-Mode Worker Contract (`worker`)**:
-  1. Respect repo workflow: require a linked feature worktree on `worktree-only`/`protect-main` repos (NEVER `main`); allow assigned workspace edits on `observe` repos.
-  2. **Shared-Worktree Slice Mode (default)**: assign explicit disjoint `Owned files` and `Do NOT touch` lists with zero overlap between parallel workers or the parent; workers run targeted owned-file checks ONLY and NEVER `git` write/commit/checkout/reset, repo-wide bundle builds, or full `npm test`.
-  3. **Dedicated-Worktree Lane Mode (explicit parent grant only)**: when a brief explicitly grants an isolated linked worktree path, expected branch, owned paths, and allowed check/commit actions, those branch-local checks/commits are permitted; merge, push, deploy, release, and primary-checkout operations ALWAYS remain parent-only (linked worktrees do not isolate ports, shared services, or external build destinations).
-  4. Parent owns integration, builds, full `npm test`, and landing; rely on `runner` for real test/environment evidence, `scout` for mechanical read-only provenance facts (never verdicts), and cross-family review (`codex_review` / `review-opus`) or an explicit Orchestrator Planner Review checkpoint for quality sign-off.
-- **Selective 3-Phase Async Dual-Lane** (only for genuinely independent tracks where a bounded Codex backend/logic slice justifies integration):
-  1. **Phase 0 (Contract Lock + Failing Seam Test)**: Parent freezes the shared interface contract and writes `>= 1` failing zero-mock producer→consumer seam test on `feat/<slug>` (excluding both contract and seam test from Codex `owned_files`).
-  2. **Phase 1 (Async Dual-Track)**: Create a child worktree branched from the feature branch via `wt.mjs new <type>/<slug>-codex --base <type>/<slug>` (or the repo's worktree CLI `--base <type>/<slug>`), then launch `codex_exec` asynchronously on the child worktree while Gemini builds disjoint UI/glue/docs on `<type>/<slug>`. If the contract must change mid-flight, call `codex_cancel` and re-lock.
-  3. **Phase 2 (Merge → Verify → Review → Clean)**: Commit both lanes, merge the child branch into `<type>/<slug>` (`git merge --no-ff`), run the seam test + full suite, complete authoritative review (route mixed dual-lane diffs to `review-carbon` as sole authoritative reviewer with `review-opus` arbitration on deadlock), and **only clean the child worktree after reviews are green** (deferring child branch deletion until `<type>/<slug>` lands on `main`).
-- **Harness-Only Fence (`runner`)**: Brief MUST list `Editable harness files` (e.g., `scripts/smoke_*` or test harness), exact `Repro / Env gotchas`, `Target host` (1 host max), and `Done criteria`. Forbid editing core logic/model/eval/metric files; if root cause is in core code, `runner` stops and reports diagnosis + proposed diff.
+## 3. 工作区与职责
 
-## 4. Anchor-Rich Brief & Receipt Contract
+`scout` 和 `runner` 默认 `Workspace: 'inherit'`。仅在 `>=2` 个 `worker` 须并行执行相互冲突的构建且不依赖忽略文件时用 `Workspace: 'share'`。该模式不复制 `.env`、`ENV.md`、数据或检查点链接、本地虚拟环境等，须回传补丁或提交信息供主会话整合。
 
-Include in every brief: workspace/worktree path, `Owned files` / `Editable harness files`, `Do NOT touch` boundary, and `"You are not alone in this workspace; never revert edits made by others."`
-- **Anchor-Rich Worker Briefs & Compact Context Pack** (keep to ~4 compact lines; skip ceremony on 1-file trivial tasks):
-  - **Shared-Wave Receipt Reuse**: whenever `>= 2` children inspect or touch overlapping files in a wave (e.g., `scout` -> `worker`), paste the earlier receipt's verified `file:line` anchors, signatures, and `<rev>` directly into later briefs under `Already Verified (Do Not Re-Read)` so downstream children skip redundant full reads.
-  - **`worker`**: `Owned / Do-NOT-touch`, `Already Verified (Do Not Re-Read)` (`<rev>` + `file:line`/signatures/reusable helpers), exact targeted verify command, and any known contract/size/invariant constraints (no mandatory `scout` pass and no arbitrary file-count ceiling).
-  - **`runner`**: mode (`Verify/Smoke` vs `Iterative/Multi-Probe/E2E`), `Editable harness files` + explicit `Exit-on-Core-Failure` boundary (excluding env/dependency/harness issues the runner owns), host/repro/env gotchas, and stage/done criteria.
-  - **`scout`**: numbered questions + explicit stop condition (or exact post-run provenance checklist: git rev/diff/status, `run_id` raw excerpts, unverified AC gaps — facts/paths only, never verdicts); prefer a **fresh `scout`** per independent patrol wave (retaining closely related follow-ups within the Reuse Cap), and never route file edits to `scout`.
-- Never ask `scout` for long prose (`<= 150`w target, `250`w hard ceiling).
-- Require structured receipts from `worker` (`<= 150`w) and `runner` (`<= 180`w): `Verdict/Conclusion`, `Green Command / Repro` (for runner), `Changes / Evidence` (`file:line` or symbol/hunk), **`Learned Env Facts`** (env quirks for reuse), `Checks` (exact pass/fail), and `Risks / Core-Code Findings`.
-- **Receipt Size Cap (`<= 3500` target / `<= 6144` hard cap) & Delivery**: Target `<= 3500` chars on first `send_message` (`<= 6144` chars hard cap; on Receipt Cap deny, rewrite once to `<= 3500` chars — never micro-trim repeatedly or split `[1/2][2/2]`). Address `Recipient` to the assigning parent's exact UUID and send one terminal `send_message` per assignment:
-  - Read-only role (`scout`) NEVER writes scratch files; cite existing paths and reproducible read-only commands/queries instead of pasting raw dumps.
-  - Writer roles (`worker`, `runner`) write bulky logs or raw JSON to scratch and pass only the path + concise summary.
-  - Do not repeat a successfully sent `send_message` receipt in the final response; if `send_message` fails repeatedly, end with a concise structured final response so host idle notification delivers it.
+### `worker` 两种工作树模式
 
-## 5. Hard Context Gate, Reuse Cap & Lifecycle Hygiene
+1. `worktree-only` 和 `protect-main` 必须使用关联特性工作树，严禁在 `main` 修改。`observe` 只允许在指定工作区内编辑。
+2. **共享工作树切片模式（默认）**。明确 `Owned files` 和 `Do NOT touch`，所有并行写入者和主会话的修改范围互斥。只跑归属文件的定向检查，严禁 `git` 写入、提交、检出、重置、全仓打包或全量 `npm test`。
+3. **专属工作树通道模式**。主会话明确授权隔离工作树路径、预期分支、归属路径及允许的检查和提交后，才可在该分支执行对应操作。工作树不隔离端口、共享服务或外部构建目录。
+4. 主会话负责集成、构建、全量 `npm test`、合入、推送、部署、发布及主检出目录操作，按上文分工取得证据和质量签核。
 
-1. **Hard Context Handoff Gate (`420k`)**:
-   - At `420k` context, a 3-call grace window opens to leave files clean/compilable before mutating tools are denied while reads and `send_message` remain open; reserve `HANDOFF_NEEDED` strictly for unfinished work that hits this `420k` hard gate.
-2. **Required 5-Field `HANDOFF_NEEDED` Relay Template**: When a child cannot finish before the `420k` hard handoff gate, it returns via `send_message` (`<= 3500` target / `<= 6144` hard cap) with:
-   - `Status`: `HANDOFF_NEEDED` (or `PARTIAL` / `BLOCKED`; never combine two failing runs into a stitched `PASS`).
-   - `Completed & Verified + paths`: verified outputs, `file:line` changes, and scratch log/JSON paths.
-   - `Workspace/Remote State`: modified files, running processes/PIDs, or remote host state.
-   - `Learned Env Facts`: non-obvious CLI/env quirks discovered.
-   - `Next Concrete Step`: exact command, edit, or check to execute next.
-3. **Reuse Cap & Fresh Relay Child**: NEVER `send_message` a new work phase to a child with `>= 2` wakeups AND (`>= 220k` context or `HANDOFF_NEEDED`). Instead, spawn a fresh `0k`-context Relay child seeded with the 5-field handoff (max `<= 2` automatic relays before checking in with the user), or take over `>5m` waits in the parent via a native `schedule` timer.
-4. **Fatal Child Cleanup Hygiene**: On confirmed fatal child failure, reconcile modified files, remote jobs, and file ownership before spawning a replacement, and `kill` the failed child so no zombie persists.
-5. **Final-Report Translation**: Translate child receipts into plain user-visible outcomes before reporting to the user; child IDs, wave/slice labels, and `file:line` diffs go only in a brief closing provenance block.
-6. **No Poll Loops**: Never poll active subagents via repeated `manage_subagents("list")` + `schedule` loops; end your turn for passive wakeup.
+### 异步双轨三阶段
 
-## 6. Escalation Handoff
+仅用于彼此独立、值得单独集成的 Codex 后端逻辑与 Gemini 实现。
 
-- On Rung 1 (`[MAGA Escalation · Rung 1]` from `gate-check`), immediately offload iterative run->fix debugging to `runner` (or read-only trace to `scout`) — delegating the loop IS executing the plan.
-- Reserve `/boost` for genuinely hard architectural/semantic problems surfaced by the user-confirmed `⚡ Boost` pill.
+1. **阶段 0，锁定契约**。主会话在 `feat/<slug>` 固定共享接口，先写 `>= 1` 条不使用模拟的生产端到消费端衔接测试并确认失败。契约和该测试均排除在 Codex 的 `owned_files` 外。
+2. **阶段 1，并行实施**。用 `wt.mjs new <type>/<slug>-codex --base <type>/<slug>` 或仓库工作树命令的 `--base <type>/<slug>` 从特性分支创建子工作树。在子工作树异步启动 `codex_exec`，Gemini 在 `<type>/<slug>` 实现互斥的 UI、衔接代码和文档。中途须改契约时先 `codex_cancel` 再重新锁定。
+3. **阶段 2，合并、验证、审查、清理**。两轨分别提交，子分支经 `rebase` 后用 `git merge --ff-only` 或用 `git merge --squash` 并提交，线性合入 `<type>/<slug>`。`--no-ff` 仅限外部贡献者 PR。运行衔接测试和全量测试。混合差异由 `review-carbon` 唯一权威审查，僵局交 `review-opus` 仲裁。审查通过后才清理子工作树，待 `<type>/<slug>` 合入目标集成分支后再清理子分支。
+
+### `runner` 的可编辑范围
+
+工单须列 `Editable harness files`（如 `scripts/smoke_*` 或测试支撑文件）、`Repro / Env gotchas`、`Target host`（最多一台）和 `Done criteria`。禁止修改核心逻辑、模型、评测或指标文件，定位到核心原因即停并交回诊断和建议差异。
+
+## 4. 工单定位与回执
+
+每单必填工作区或工作树路径、`Owned files` 或 `Editable harness files`、`Do NOT touch`，并注明“工作区由多人共享，严禁回退他人的改动”。
+
+### 带定位的 `worker` 工单与精简上下文包
+
+尽量压到约 4 行，单文件小改可简化。
+
+- **同波次复用回执**。`>= 2` 个子智能体在同一波次先后检查或接触相同文件时（如 `scout` 到 `worker`），把已核实的 `file:line`、签名和 `<rev>` 放入后续工单的 `Already Verified (Do Not Re-Read)`，避免重复全读。
+- `worker` 写明 `Owned / Do-NOT-touch`、上述已核实信息与可复用函数、精确验证命令、契约、大小和不变量。无需强制先跑 `scout` 或另设文件数上限。
+- `runner` 指定 `Verify/Smoke` 或 `Iterative/Multi-Probe/E2E`、`Editable harness files`、`Exit-on-Core-Failure`（环境、依赖、支撑文件问题仍归执行员）、主机、复现条件、环境限制、阶段和完成标准。
+- `scout` 提供编号问题和停止条件，或运行后取证清单（Git 版本、差异、状态、`run_id` 对应原文和未核实验收项）。仅收事实与路径，严禁要求裁决、编辑或长篇报告。独立巡查波次优先新派，紧密追问可在上限内复用。
+
+### 回执与送达
+
+- `scout` 目标 `<= 150` 词，硬上限 `<= 250` 词。`worker` 限 `<= 150` 词，`runner` 限 `<= 180` 词。后两者按需列 `Verdict/Conclusion`、`Green Command / Repro`（执行员）、`Changes / Evidence`（`file:line` 或符号、差异段）、`Learned Env Facts`、`Checks`（通过和失败数）和 `Risks / Core-Code Findings`。
+- 首次 `send_message` 目标 `<= 3500` 字符，硬上限 `<= 6144` 字符。超限被拒后一次重写到 `<= 3500` 字符，禁止反复微调或拆成 `[1/2][2/2]`。
+- `scout` 严禁写临时文件，只引已有路径和可复现的只读命令。`worker` 和 `runner` 将大日志或原始 JSON 写入临时目录，只传路径和摘要。
+- `Recipient` 填写原派单主会话的准确 UUID。每单只成功发送一次终结回执，最终回复不得重复。发送连续失败则用简短结构化最终回复交由宿主空闲通知送达。
+
+## 5. 上下文与生命周期
+
+1. **上下文强制交接门槛（`420k`）**。达到 `420k` 后有 3 次工具调用宽限，用于收尾并保持可编译。随后禁止变更工具，读取与 `send_message` 仍开放。仅此时任务未完成才用 `HANDOFF_NEEDED`。
+2. **五字段交接**。通过 `send_message` 发送，目标 `<= 3500`、硬上限 `<= 6144` 字符。
+   - `Status` 填 `HANDOFF_NEEDED`，其他未完成状态按实填 `PARTIAL` 或 `BLOCKED`。严禁将两次失败拼成 `PASS`。
+   - `Completed & Verified + paths` 列已验证产物、`file:line` 改动及临时日志或 JSON 路径。
+   - `Workspace/Remote State` 列修改文件、进程及 PID、远程主机状态。
+   - `Learned Env Facts` 列实测的 CLI 或环境特性。
+   - `Next Concrete Step` 列下一条命令、修改或检查。
+3. **复用上限**。已唤醒 `>= 2` 次且（上下文 `>= 220k` 或已报 `HANDOFF_NEEDED`）时，严禁再用 `send_message` 派新阶段。将五字段交给新建的 `0k` 上下文接手者。自动接力 `<= 2` 次，之后先与用户确认。`>5m` 等待由主会话用原生 `schedule` 接管。
+4. **子智能体致命故障清理**。确认致命故障后，核对改动、远程任务和文件归属，`kill` 失败的子智能体，清理后再派替代者。
+5. **最终报告转述**。用平实语言说明用户可见结果。子智能体 ID、波次、切片和 `file:line` 差异仅放在末尾的简短凭据中。
+
+## 6. 升级交接
+
+收到 `gate-check` 的 `[MAGA Escalation · Rung 1]` 时，立即把迭代排错交给 `runner`，只读追踪交给 `scout`。派发循环即执行计划。仅当用户通过 `⚡ Boost` 确认确有架构或语义难题时使用 `/boost`。

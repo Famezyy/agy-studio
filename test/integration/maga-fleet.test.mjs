@@ -71,22 +71,22 @@ test('maga-fleet agent frontmatter, tool allowlist, max_depth=1, rules <=1000B',
     equal(fm.mainAgent, false, `${file}: mainAgent must be false`);
     if (file === 'scout.md') {
       equal(fm.model, 'flash'); equal(fm.tools.includes('search_web'), true);
-      for (const pattern of [/Bounded Command & Read Discipline/i, /Mechanical Evidence & Provenance Collection/i, /git diff --name-only/i,
-        /NEVER issue `PASS`.*`APPROVE`/i, /NotificationTimeoutSeconds/i, /does not terminate a hung process/i, /6144/, /3500/,
-        /Question-Bounded Stop/i, /compound script/i, /assigning parent/i]) match(raw, pattern);
-      doesNotMatch(raw, /\b4096\b/); match(raw, /NEVER write scratch files/i); doesNotMatch(raw, /write (?:bulky|full) .*scratch/i);
+      for (const pattern of [/命令与读取边界/, /客观证据与来源采集/, /git diff --name-only/i,
+        /严禁出具 `PASS`、`✅`、`APPROVE` 或质量裁决/, /NotificationTimeoutSeconds/i, /通知超时不会终止挂起进程/, /6144/, /3500/,
+        /按问题收口/, /同一主机的多项只读检查合并为一个复合脚本/, /`Recipient` 填写原派单主会话的准确 UUID/]) match(raw, pattern);
+      doesNotMatch(raw, /\b4096\b/); match(raw, /严禁写临时文件（`scratch`）/); doesNotMatch(raw, /write (?:bulky|full) .*scratch/i);
     } else { equal(fm.model, 'inherit', `${file} must declare model: inherit`); }
     ok(Array.isArray(fm.tools) && fm.tools.length > 0, `${file}: non-empty tools allowlist required`);
     if (file === 'runner.md') {
       equal(fm.commandExecutionPolicy, 'auto');
-      for (const pattern of [/Harness-Only Editable Scope/i, /Early Scope Triage/i, /Verify \/ Smoke Mode/i, /Iterative \/ Multi-Probe \/ Live E2E Mode/i,
-        /Bounded Wait & Heartbeat Discipline/i, /notification timeout alone does not kill hung commands/i, /file size before full reads/i, /6144/, /3500/,
-        /assigning parent/i]) match(raw, pattern);
+      for (const pattern of [/仅限测试支撑文件/, /早期归因/, /Verify \/ 联调自检模式/, /迭代 \/ 多探测 \/ 实机 E2E 模式/,
+        /限时等待与心跳/, /通知超时不会终止挂起命令/, /全读前先查文件大小/, /6144/, /3500/,
+        /`Recipient` 填写原派单主会话的准确 UUID/]) match(raw, pattern);
       doesNotMatch(raw, /\b4096\b/);
     }
     if (file === 'worker.md') {
-      for (const pattern of [/Shared-Worktree Slice Mode/i, /Dedicated-Worktree Lane Mode/i, /Single-Pass Implementation Hygiene/i, /Already Verified/i,
-        /BRIEF_GAP/, /git diff --stat/, /6144/, /3500/, /assigning parent/i]) match(raw, pattern);
+      for (const pattern of [/共享工作树切片模式/, /专属工作树通道模式/, /单次实现与验证/, /Already Verified/i,
+        /BRIEF_GAP/, /git diff --stat/, /6144/, /3500/, /`Recipient` 填写原派单主会话的准确 UUID/]) match(raw, pattern);
       doesNotMatch(raw, /\b4096\b/);
     }
     for (const tool of fm.tools) {
@@ -97,18 +97,18 @@ test('maga-fleet agent frontmatter, tool allowlist, max_depth=1, rules <=1000B',
   const delegateSkill = fs.readFileSync(join(REPO, 'studio', 'plugin', 'maga-fleet', 'skills', 'maga-delegate', 'SKILL.md'), 'utf8');
   match(delegateSkill, /6144/); match(delegateSkill, /3500/); doesNotMatch(delegateSkill, /\b4096\b/);
   doesNotMatch(delegateSkill, /\bverifier\b/i); doesNotMatch(delegateSkill, /pass an explicit Gemini model/i);
-  for (const pattern of [/Orchestrator Two-Phase Fleet Split/i, /Step-0 Selection/i, /Orchestrator Planner Review/i, /Two-Mode Worker Contract/i,
-    /Anchor-Rich Worker Briefs/i, /Compact Context Pack/i, /Shared-Wave Receipt Reuse/i, /Already Verified \(Do Not Re-Read\)/i,
-    /Hard Context Handoff Gate \(`420k`\)/i, /Fatal Child Cleanup Hygiene/i, /Final-Report Translation/i]) match(delegateSkill, pattern);
+  for (const pattern of [/Orchestrator 两阶段切分/, /Step-0 编排切分/, /Orchestrator 规划者复核/, /`worker` 两种工作树模式/,
+    /带定位的 `worker` 工单/, /精简上下文包/, /同波次复用回执/, /Already Verified \(Do Not Re-Read\)/i,
+    /上下文强制交接门槛（`420k`）/, /子智能体致命故障清理/, /最终报告转述/]) match(delegateSkill, pattern);
   const autoCompactRule = fs.readFileSync(join(REPO, 'studio', 'plugin', 'maga-auto-compact', 'rules', 'AGENTS.md'), 'utf8');
   const autoCompactSkill = fs.readFileSync(join(REPO, 'studio', 'plugin', 'maga-auto-compact', 'skills', 'auto-compact', 'SKILL.md'), 'utf8');
-  match(autoCompactRule, /Do not write a separate summary before compaction/i);
+  match(autoCompactRule, /压缩前不得另写总结/);
   match(autoCompactRule, /gemini-4-neon-xhigh/);
-  match(autoCompactRule, /NEVER `"model": "pro"`/);
+  match(autoCompactRule, /严禁传 `"model": "pro"`/);
   match(autoCompactRule, /claude-opus-\*/);
   doesNotMatch(autoCompactRule, /load the `auto-compact` skill/i);
-  match(autoCompactSkill, /do not write a separate pre-compact summary/i);
-  for (const pattern of [/Stop/, /NO_TOOL_CALL/, /80%/, /6 minutes/, /Clean reply/, /manual compaction/i, /\/compact/]) {
+  match(autoCompactSkill, /压缩前不得另写总结/);
+  for (const pattern of [/Stop/, /NO_TOOL_CALL/, /80%/, /至少 6 分钟.*>= 6m/, /干净回复/, /手动压缩/, /\/compact/]) {
     match(autoCompactSkill, pattern);
   }
   doesNotMatch(autoCompactSkill, /--request/);
@@ -131,22 +131,22 @@ test('maga-fleet agent frontmatter, tool allowlist, max_depth=1, rules <=1000B',
   const rulesText = fs.readFileSync(rulesPath, 'utf8');
   ok(rulesStat.size > 0 && rulesStat.size <= 1000, `maga-fleet rules/AGENTS.md must be <=1000B, got ${rulesStat.size}`);
   doesNotMatch(rulesText, /\bverifier\b/i);
-  for (const pattern of [/subagent or swarm worker.*do NOT spawn/i, /opus-gate[^\n]*skill/i, /user `\/swarm`/, /gemini-4-neon-high/, /gemini-4-carbon-high/,
-    /runner.*worker.*inherit/i, /Orchestrator Split/i]) match(rulesText, pattern);
+  for (const pattern of [/子智能体或 `swarm` 成员严禁派生或调 `swarm`/, /`opus-gate` 技能/, /或 `\/swarm` 走 `swarm`/, /gemini-4-neon-high/, /gemini-4-carbon-high/,
+    /runner.*worker.*inherit/i, /Step-0 编排切分.*Orchestrator/]) match(rulesText, pattern);
   match(rulesText, /workspace:"share"/);
   for (const text of [delegateSkill, rulesText]) {
-    match(text, /Step-0.*project.*Orchestrator.*XHigh.*High.*standalone.*Gemini 4 Hydrogen \(High\).*Gemini 4 Neon \(High\).*trivial single-file/i);
-    match(text, /topology.*one-way.*invoke_subagent.*>=3.*shared-board/i);
+    match(text, /Step-0.*项目默认 Orchestrator.*XHigh->High.*独立会话用 `Gemini 4 Hydrogen \(High\)`.*单文件小改可用 `Gemini 4 Neon \(High\)`/);
+    match(text, /拓扑.*单向扇出.*`invoke_subagent`.*>=3.*共享板/);
     match(text, /gemini-4-neon-low/);
-    match(text, /review-carbon.*strictly for Codex-authored.*review.*never.*routine audits/i);
+    match(text, /`review-carbon`.*严禁常规审计，仅审 Codex 产物/);
   }
-  match(rulesText, /Parallel Fan-Out.*soft cap 8/i);
+  match(rulesText, /并行 Fan-Out.*软顶 `8`/);
   doesNotMatch(rulesText, /Single-Agent First|max 5/i);
   const scoutDesc = fs.readFileSync(join(REPO, 'studio', 'plugin', 'maga-fleet', 'agents', 'scout.md'), 'utf8');
   const workerDesc = fs.readFileSync(join(REPO, 'studio', 'plugin', 'maga-fleet', 'agents', 'worker.md'), 'utf8');
-  match(scoutDesc, /2–6 independent flash scouts/i);
-  match(workerDesc, /2–6 small disjoint slices/i);
-  match(delegateSkill, /Soft total concurrency cap.*8/i);
+  match(scoutDesc, /2–6 个独立的 `flash` 探查员/);
+  match(workerDesc, /2–6 个互不重叠的小切片/);
+  match(delegateSkill, /跨轮总并发软顶 `8`/);
   doesNotMatch(delegateSkill, /at most `5` active subagents/i);
   const gateHooks = readJson(join(REPO, 'studio', 'plugin', 'maga-opus-gate', 'hooks.json'));
   const gate = gateHooks['maga-opus-gate'];

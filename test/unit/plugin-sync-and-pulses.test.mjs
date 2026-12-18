@@ -316,9 +316,9 @@ test('maga-fast-io rules/AGENTS.md & plugin.json enforce <=1800B UTF-8, LF-only,
   const rawBuf = fs.readFileSync(path.join(pluginDir, 'rules', 'AGENTS.md'));
   assert.ok(rawBuf.length > 0 && rawBuf.length <= 1800); assert.equal(rawBuf.includes(0x0d), false);
   const ruleText = rawBuf.toString('utf8');
-  assert.match(ruleText, /1\. \*\*Decision brief\*\*:/);
-  assert.match(ruleText, /### Evidence.*### 凭据/);
-  assert.match(ruleText, /End a turn mid-task only to wait on a real timer, background task, or subagent wakeup—never leave a placeholder\./);
+  assert.match(ruleText, /1\. \*\*决策简报\*\*：/);
+  assert.match(ruleText, /### 凭据.*### Evidence/);
+  assert.match(ruleText, /中途仅在等真实定时器、后台任务或子智能体唤醒时结束回合，严禁留占位回复。/);
   assert.doesNotMatch(ruleText, /~8 silent tool turns|1-line brief|say what you're waiting on/i);
   const manifest = JSON.parse(fs.readFileSync(path.join(pluginDir, 'plugin.json'), 'utf8'));
   assert.equal(manifest.name, 'maga-fast-io');

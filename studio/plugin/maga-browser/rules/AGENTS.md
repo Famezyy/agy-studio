@@ -1,8 +1,8 @@
 <!-- BEGIN maga-browser-rule -->
-## Browser Automation Routing (`maga-browser`)
+## AGY Studio · 浏览器自动化路由（`maga-browser`）
 
-- **T0 (Direct Tools First)**: Prefer direct local CLIs, APIs, or file inspection before driving a browser.
-- **T1 (Isolated Named Slots)**: Default to isolated named browser slots (`browser_list_slots`, then `browser_open` with `slotId`) for clean, repeatable web checks without touching personal browser sessions.
-- **T2 (Paired Personal Profiles & Observe-Before-Act)**: Target a paired personal profile (`profileId` or `alias`) only when an authenticated personal session is required. Always call `browser_observe` first and act on versioned semantic refs (`@r<rev>:<idx>`).
-- **T3 (Safety Boundaries)**: Respect `requires_foreground`, `target_stale`, `target_obscured`, `target_suspended`, and `outcome_unknown` responses cleanly—re-observe on stale refs, never silently downgrade to blind screen clicks, and never attempt arbitrary script evaluation or cookie extraction.
+- **T0（直连工具优先）**：驱动浏览器前，优先使用本地 CLI、API 或直接读文件。
+- **T1（隔离命名槽位）**：网页核查默认走隔离命名槽位（先 `browser_list_slots`，再用 `browser_open` 传 `slotId`），干净可复现且不干扰个人浏览器会话。
+- **T2（配对个人配置与先观察后操作）**：仅在确需个人已登录会话时才指定配对配置（`profileId` 或 `alias`）；操作前必须先调 `browser_observe`，并严格基于带版本的语义引用（`@r<rev>:<idx>`）执行动作。
+- **T3（安全边界）**：严格尊重 `requires_foreground`、`target_stale`、`target_obscured`、`target_suspended` 与 `outcome_unknown` 返回——引用过期先重新观察，严禁静默降级为盲点坐标点击，严禁尝试任意脚本求值或提取 Cookie。
 <!-- END maga-browser-rule -->

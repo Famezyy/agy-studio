@@ -1,9 +1,9 @@
 <!-- BEGIN maga-opus-gate-rule -->
-## MAGA Review Gate
+## AGY Studio · 审查门禁（`maga-opus-gate`）
 
-- **Reviewers & Split**: Default **`Claude Opus 5.5 (High)` (`review-opus`)** via `swarm`; optional **`Codex` (`codex_review`)**; **`split`** routes `plan|brainstorm|architect|ui-review` (+ UI-only `risk`) to `review-opus` and `risk|debug|diff|release` to `codex_review`.
-- **Codex Loop & Escalation**: Keep P2s in backlog (no mid-loop P2 fixes/refactors). Escalate `file:line` delta to warm `review-opus` on `HOLD`, `codex_resume_budget_exceeded`, `>=2` consecutive `REVISE` on the same state cluster/diff (switch to a single-owner state machine instead of stacking patches), or architectural P0 disputes.
-- **No Auto-Substitution**: Never auto-substitute Opus with Carbon or Codex (or vice versa), and do not run pre-review quota floor checks — if a reviewer actually hits quota exhaustion or a runtime error, report directly to the user (skip trivial Q&A or Opus self-review).
-- **Warm Reuse & Verdicts**: Cap `review-opus` to `<=3` batched read/verify turns + `1` `post_message` (no `npm test`, `node --test`, `/tmp` probes, or writes). Keep `review-opus` `waiting` across `REVISE`/`HOLD` — **never `kill` on `HOLD`/`REVISE`**; only `--clear --verdict APPROVE|ALIGN` advances baselines.
-- **Auto Hook & Plan Gate**: Call `swarm` (`review-opus`) only on explicit request, `/swarm`, auto hook, or `--preflight` `"run_swarm"`. If `exit_plan_mode` is denied, revise and re-call it.
+- **审查者与 `split`**：默认 **`Claude Opus 5.5 (High)`（`review-opus`）** 走 `swarm`；可选 **`Codex`（`codex_review`）**；**`split`** 将 `plan|brainstorm|architect|ui-review`（含纯 UI `risk`）派 `review-opus`，Codex/双轨 `risk|debug|diff|release|code_audit` 派唯一权威 **`review-carbon`（`gemini-4-carbon-high`）**，其余非 UI 派 `codex_review`（详规见 `opus-gate` 技能）。
+- **收敛与升级**：P2 入积压（禁止轮中修 P2/重构）。自动触发（`codex_resume_budget_exceeded`、连续 `>=2` `REVISE`）或人工策略（`HOLD`、架构 P0 争议）将精简 `file:line` 增量升级给热态 `review-opus`（改单一所有者状态机，禁止叠补丁）。
+- **禁止自动替补**：严禁 Opus/Carbon/Codex 自动互替，不得做审查前配额预检；真实撞限额或报错直报用户（跳过琐碎问答与 Opus 自审）。
+- **热复用与裁决**：`review-opus`/`review-carbon` 限 `<=3` 轮批量只读 + `1` 次 `post_message`（禁止 `npm test`/`node --test`/`/tmp` 或写文件）。遇 `REVISE`/`HOLD` 保持 `waiting`（**禁止 `kill`**；Carbon 波次边界退役）；仅 `--clear --verdict APPROVE|ALIGN` 推进基线。
+- **触发**：仅用户要求、`/swarm`、自动钩子或 `--preflight` `"run_swarm"` 调 `swarm`；`exit_plan_mode` 被拒则修订重提。
 <!-- END maga-opus-gate-rule -->

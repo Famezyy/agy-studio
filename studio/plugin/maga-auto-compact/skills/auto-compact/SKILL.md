@@ -1,13 +1,13 @@
 ---
 name: auto-compact
-description: Explain when Auto-Compact runs and how to compact a conversation manually.
+description: 说明自动压缩的触发时机和手动压缩会话的方法。
 ---
 
-# MAGA Auto-Compact
+# AGY Studio 托管插件套件 · 自动上下文压缩（`auto-compact`）
 
-Auto-Compact checks context only at a natural turn end (`Stop` with `NO_TOOL_CALL`). It never interrupts a task. Once context reaches the shared threshold (80% by default) or a configured token cap, either of two enabled triggers can prompt or run `/compact`.
+仅在自然回合结束（`Stop` 且为 `NO_TOOL_CALL`）时检查上下文，严禁中途打断任务。达到共享阈值（默认 `80%`）或配置的令牌上限后，满足以下任一已启用条件才提示确认或执行 `/compact`。
 
-- **Long wait** — An unconditional background timer spans at least 6 minutes and at least 6 minutes remain before the next wakeup.
-- **Clean reply** — You finish replying to the user with no active wait, pending approval, or work in progress.
+- **长等待**。无条件后台定时器总时长至少 6 分钟，且距下次唤醒仍有 `>= 6m`。
+- **干净回复**。已回复用户，无活跃等待、待审批事项或进行中的任务。
 
-Include any wakeup plan in your normal reply. Do not write a separate pre-compact summary. For manual compaction, the user can enter `/compact`.
+将唤醒计划写入正常回复，压缩前不得另写总结。用户可输入 `/compact` 手动压缩。

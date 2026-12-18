@@ -1,47 +1,44 @@
 ---
 name: codex-exec
-description: Proactive worktree-isolated coding execution (`codex_exec` / `codex_resume`) via local OpenAI Codex CLI under `--sandbox workspace-write`, explicit `owned_files` fencing, and post-run git delta audit.
+description: 通过本地 OpenAI Codex CLI 在隔离工作树内执行 `codex_exec` 和 `codex_resume`，用 `--sandbox workspace-write` 与 `owned_files` 限制写入并审计 Git 增量。
 ---
 
-# Codex Exec (`codex-exec`)
+# AGY Studio 托管插件套件 · Codex 隔离执行（`codex-exec`）
 
-## Routing & Safety Boundaries
+## 能力与权限
 
-- **Use proactively** before editing whenever `codexExecEnabled` is active and a task is a bounded, test-backed non-UI implementation, surgical refactoring, hard non-UI debugging, or self-contained backend/algorithm/eval script — route by capability directly with no pre-call to `codex_quota` or `codex_status` and no arbitrary line-count cutoff.
-- **Not for** routine scouting, scaffolding, UI/CSS work, multi-file glue, trivial edits, read-only review, or host-dependent verification. Keep those tasks with the parent or `maga-fleet`.
-- **Hard gate.** Both `codex_exec` and `codex_resume` require `codexPluginEnabled: true` and `codexExecEnabled: true` in preferences or the existing `AGY_CODEX_EXEC_ENABLED=1` override. An explicit request cannot bypass a closed gate.
-- **Single writer per worktree.** Never run Codex in parallel with a `worker` in the same checkout, even for disjoint files. Wait for the writer to finish on `worktree_busy`. The default global limit is four concurrent jobs across distinct worktrees or read-only reviews.
-- Use a linked Git worktree on a feature branch. Detached HEAD, `main`, `master` and `release/*` are blocked. Third-party relays require explicit repository access through `codexRelayAllowedRepos`. Keep `--sandbox workspace-write` and `approval_policy="never"`.
+- 启用 `codexExecEnabled` 后，在动手前将边界明确、有测试保障的非 UI 实现、局部重构、疑难非 UI 排错或独立后端、算法、评测脚本主动交给 `codex_exec`。按能力分派，无行数门槛，无需预调 `codex_quota` 或 `codex_status`。
+- 常规探查、脚手架、UI/CSS、多文件衔接、琐碎修改、只读审查和宿主验证由主会话或 `maga-fleet` 按职责处理。
+- `codex_exec` 和 `codex_resume` 均要求偏好中同时开启 `codexPluginEnabled: true` 和 `codexExecEnabled: true`，或使用既有覆盖项 `AGY_CODEX_EXEC_ENABLED=1`。即使用户点名也不得绕过关闭的门禁。
+- 每个工作树限一个写入者。即使文件互斥，也严禁 Codex 与 `worker` 在同一检出目录并发写入。遇 `worktree_busy` 等待写入者结束。不同工作树及只读审查默认全局最多 `4` 个并发任务。
+- 使用特性分支上的关联 Git 工作树，禁止分离 `HEAD`、`main`、`master` 和 `release/*`。第三方中继须经 `codexRelayAllowedRepos` 明确授权。保持 `--sandbox workspace-write` 和 `approval_policy="never"`。
 
-## Dispatch & Built-In Quota Floor
+## 派发与写入保护
 
-Dispatch directly with `codex_exec` — no separate `codex_quota` pre-call is required.
+1. 官方端点下，`codex_exec` 自动读取有效的本地配额快照，用 `codexExecMinQuotaPct`（默认 `5%`）防止写到一半耗尽配额。设置为 `0%` 或传 `AGY_CODEX_MIN_QUOTA_PCT=0` 可关闭。无新鲜快照时放行，第三方中继跳过此检查。仅查询实时配额或诊断时调用 `codex_quota`。
+2. `cwd` 传工作树根目录，`owned_files` 非空，只列相对文件路径或以 `/` 结尾的窄目录前缀。新路径不得借符号链接越界。`prompt` 写明任务、`file:line`、可复用函数、验收条件和精确测试命令。
+3. 确定性 Spec-First TDD（已有失败测试）和局部重构用 `reasoning_effort: "medium"`。并发、安全、状态机、歧义或疑难排错用 `"high"`。可选 `low`、`medium`、`high`、`xhigh`、`max`。
+4. 两个执行工具在工作树外提供规范化临时目录，配置 `--add-dir`、`TMPDIR`、`TEMP`、`TMP`、`NODE_DISABLE_COMPILE_CACHE=1` 和 macOS CLT Git 的 `PATH`。要求首次读取一次批量完成。主会话已确认失败则跳过编辑前复跑。编辑后只跑一次针对性验证命令，涉及 `core/shared/` 时另跑 `npm run build:hooks`。在 `verification` 中逐项对应验收条件和测试，通过即停。
 
-1. **Built-in anti-half-edit floor.** For official endpoints, `codex_exec` automatically reads the fresh local quota snapshot and enforces `codexExecMinQuotaPct` (default `5%`; set `0%` in Settings or `AGY_CODEX_MIN_QUOTA_PCT=0` to disable; fail-soft when no fresh snapshot exists; skipped on third-party relays). Call `codex_quota` only when you need live quota telemetry or diagnostics.
-2. **Dispatch.** Call `codex_exec` with the exact worktree root as `cwd`, non-empty `owned_files` and a focused `prompt`. Include relevant `file:line` references, reusable helpers, acceptance criteria and exact test commands. Use worktree-relative files or narrow trailing-`/` directory prefixes. New paths must stay inside the worktree without symlink escape.
-3. **Trigger-based effort routing.** Pass `reasoning_effort: "medium"` for deterministic Spec-First TDD runs (failing tests already exist) and bounded refactors; keep `"high"` for concurrency, security, state machines, and ambiguous or hard debugging (`low` | `medium` | `high` | `xhigh` | `max`).
-4. **Sandbox scratch & speed discipline.** `codex_exec` and `codex_resume` automatically provision a canonical scratch directory outside the worktree (`--add-dir`, `TMPDIR`/`TEMP`/`TMP`, `NODE_DISABLE_COMPILE_CACHE=1`, and macOS CLT Git `PATH`). Instruct one batched initial read, skip pre-edit baseline red-test re-runs when the parent already confirmed red, run one targeted test command after edits (plus `npm run build:hooks` if touching `core/shared/`), require an AC-to-test map in `verification`, and stop once green.
-5. **Resume caps & timeout recovery.** `codex_resume` enforces a max of **6 resume rounds** (no gross-token cap; optional USD backstop only when `AGY_CODEX_MAX_EXEC_COST_USD` > 0 is explicitly set for metered endpoints). On `codex_timeout`, inspect `resumable` and `resume_block_reason` alongside `session_id` and `changed_files` to continue directly when `resumable === true`.
+## 按需采用跨模型 Spec-First TDD
 
-`codex_status` is diagnostic-only. Use it with `{ cwd }` to investigate a failed gate, CLI availability, `exec_enabled`, `worktree_isolation`, `repo_access`, or `server_freshness.stale_mcp_server` (check after deploys and reconnect MCP when stale). Dispatch enforces the gates directly.
+适用于其他模型能把预期行为写成确定性测试的缺陷复现或边界问题。
 
-## Selective Spec-First Cross-Family TDD
+1. 主会话先在关联工作树写测试，确认因预期原因失败，保存含未追踪文件的内容基线。
+2. `owned_files` 排除所有测试文件，目录前缀也不得覆盖。提供只读规格路径和命令，只许改实现。规格与契约冲突时返回 `BLOCKED`，列明断言及契约。
+3. 最多允许一次 `BLOCKED` 规格修正。主会话核实冲突，确属规格错误才修正并复跑，再续跑实现。严禁削弱有效断言。仍有分歧时先解决再派发。
 
-Choose spec-first TDD when another model family can express the intended behavior as deterministic tests, such as a bug reproduction or a boundary condition.
+## 续跑与收敛
 
-1. The parent writes the failing tests first in the linked worktree. Run them and confirm they fail for the expected reason. Keep a baseline of their contents, including untracked files.
-2. Exclude all test files from `owned_files`, including through directory prefixes. Give Codex the read-only spec path and command. Ask it to change implementation files only and report `BLOCKED` with the conflicting assertion and contract if they disagree.
-3. Allow at most one `BLOCKED` spec-fix round. The parent verifies the conflict, corrects a genuinely incorrect spec and reruns it before resuming. Never weaken a valid assertion to pass. Stop and resolve any remaining disagreement before further dispatch.
+- **策略主动收敛上限 `2` 轮**。聚焦修复、规格修正后的续跑和跨波次续跑共用这 `2` 轮 `codex_resume`。沿用绑定的 `session_id`、提供方和工作树，每轮重传非空 `owned_files`，否则返回 `codex_owned_files_required`。额度用完仍有阻塞，交回主会话。
+- **工具层默认硬保护上限 `6` 轮**，可用 `AGY_CODEX_MAX_EXEC_RESUMES` 调整。硬保护不增加策略预算，任一上限先到即停。无总令牌上限，计费端点仅在显式设 `AGY_CODEX_MAX_EXEC_COST_USD` 大于 `0` 时启用金额保护。
+- 仅同一工作树、分支和提供方上的紧密相关连续波次可复用会话。重新提供最新 `HEAD`、`git diff/log <prev-head>..HEAD`、本轮 `owned_files` 和验收测试。
+- 遇 `codex_timeout` 核对 `resumable`、`resume_block_reason`、`session_id` 和 `changed_files`，仅当 `resumable === true` 且预算允许时直接续跑。遇 `codex_quota_exhausted` 先查审计结果和可选 `retry_hint`。任务停滞或偏离时，向 `codex_cancel` 传 `job_id`。
+- `codex_status({ cwd })` 仅用于诊断门禁、CLI 可用性、`exec_enabled`、`worktree_isolation`、`repo_access` 和 `server_freshness.stale_mcp_server`。部署后检查 `codex_status.server_freshness.stale_mcp_server`，过期则重连 MCP。
 
-## Audit and Follow-Up
+## 主会话审计与汇报
 
-- Inspect `changed_files`, `commits_added`, `out_of_scope_files` and `protected_path_violations` after every run. **`needs_audit: true` blocks landing** even with `ok: true, status: "DONE"`. Review the diff, staged changes and untracked specs against the baseline. Resolve unauthorized changes without disturbing pre-existing work. Protected paths include `.git/`, `.githooks/`, `.agents/`, and `AGENTS.md` / `GEMINI.md` (including nested plugin rules) — those protected files always stay on the parent.
-- When `truncated: true`, inspect the full redacted JSON at `report_path` before acting. Check `omitted_notes_count` and recover every pending command. Distinguish observed commands from `commands_reported_unobserved`. Independently run targeted tests and obtain independent verification before landing.
-- A sandbox restriction such as loopback bind `EPERM` or a blocked host service leaves required checks `PARTIAL`. The parent runs the exact pending commands on the host in the same worktree. Keep the result partial until the required checks run.
-- Use at most 2 `codex_resume` rounds for focused implementation fixes, counting any spec-fix round. Reuse the bound `session_id`, provider and worktree. Pass non-empty `owned_files` each time or the call fails with `codex_owned_files_required`. Never resume just to retry sandbox-blocked checks. If blockers remain, return them to the parent.
-- **Cross-wave `codex_resume` & `server_freshness`.** Closely related sequential waves in the same worktree, branch, and provider may reuse `codex_resume` (within the 2-resume cap) by restating the latest `HEAD`, `git diff/log <prev-head>..HEAD`, fresh `owned_files`, and acceptance tests. Check `codex_status.server_freshness.stale_mcp_server` after deploys and reconnect MCP when stale.
-- On `codex_quota_exhausted`, inspect the audit and optional `retry_hint` before retrying. For a stalled or drifting job, call `codex_cancel` with its `job_id`.
-
-## Parent Plain-Language Filter
-
-Never echo raw `risks_or_notes` or defensive caveats verbatim to the user. Report what changed, which checks passed or failed and what remains blocked in plain language. Preserve exact pending commands and omit speculative caveats.
+- 每轮检查 `changed_files`、`commits_added`、`out_of_scope_files` 和 `protected_path_violations`。即使 `ok: true, status: "DONE"`，只要 `needs_audit: true` 就禁止合入。对照基线核查差异、暂存内容和未追踪规格，处理越界改动时保留原有工作。`.git/`、`.githooks/`、`.agents/` 及各层 `AGENTS.md`、`GEMINI.md`（含插件规则）仅由主会话处理。
+- 遇 `truncated: true` 先读取 `report_path` 的完整脱敏 JSON，核查 `omitted_notes_count` 并找回所有待执行命令。区分实测命令与 `commands_reported_unobserved`。合入前独立运行针对性测试并核验结果。
+- 回环绑定 `EPERM` 或宿主服务受限导致必检项未跑时，保持 `PARTIAL`，由主会话在同一工作树的宿主环境执行原命令。禁止只为重试受限检查而续跑。
+- 用平实语言说明改动、验证成败和剩余阻塞，保留待执行命令原文。不得照搬 `risks_or_notes` 或添加猜测性免责说明。

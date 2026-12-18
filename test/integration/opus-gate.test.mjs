@@ -131,10 +131,10 @@ test('Review routing ignores legacy floors at 5% and 0% without substituting rev
 
 test('Review skill dispatches the selected reviewer without a live quota check', () => {
   const skill = fs.readFileSync(join(REPO, 'studio/plugin/maga-opus-gate/skills/opus-gate/SKILL.md'), 'utf8');
-  match(skill, /^description: Plan, UI, debugging, and code reviews/m);
-  match(skill, /^1\. \*\*Spawn or reuse one model-scoped worker/m);
-  match(skill, /never auto-substitute Opus with Carbon or Codex/i);
-  match(skill, /quota exhaustion or a model error, report it directly to the user/i);
+  match(skill, /^description: 审查计划、UI、调试过程和代码/m);
+  match(skill, /^1\. \*\*按选定模型新建或复用一个审查者/m);
+  match(skill, /禁止审查前配额预检，严禁 Opus、Carbon、Codex 自动互替/);
+  match(skill, /配额耗尽或模型错误，直接向用户报告/);
   doesNotMatch(skill, /action: "models"|quota floor|quota threshold|quota-guarded|live quota check/i);
 });
 
