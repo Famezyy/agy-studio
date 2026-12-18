@@ -11,27 +11,31 @@ const ahead = 'b'.repeat(40);
 const merged = 'c'.repeat(40);
 const head = (branch, id) => ({ branch, ref: `refs/heads/${branch}`, sha: id });
 const main = head('main', sha);
+const dev = head('dev', 'f'.repeat(40));
 const release = head('release/next', ahead);
 const old = head('release/old', merged);
 const lsRemote = (...heads) => heads.map(h => `${h.sha}\t${h.ref}`).join('\r\n');
 
-test('parseLsRemoteHeads accepts only complete main and release head records', () => {
+test('parseLsRemoteHeads accepts only complete main, dev, and release head records', () => {
   const stdout = [
-    lsRemote(main, head('release/v2/rc', ahead.toUpperCase()), head('feature', sha)),
+    lsRemote(main, dev, head('release/v2/rc', ahead.toUpperCase()), head('feature', sha)),
     `${sha}\tHEAD`, `${sha}\trefs/tags/v1`, `${sha}0 refs/heads/main`,
     `${sha.slice(1)} refs/heads/main`, `${'g'.repeat(40)} refs/heads/main`,
     `${sha} refs/heads/release/`, `${sha} refs/heads/main extra`, `${sha} refs/heads/release/../foo`,
   ].join('\n');
-  assert.deepEqual(parseLsRemoteHeads(stdout), [main, head('release/v2/rc', ahead)]);
+  assert.deepEqual(parseLsRemoteHeads(stdout), [main, dev, head('release/v2/rc', ahead)]);
 });
 
-test('selectCandidateTarget orders releases, skips merged and terminal heads, and prevents downgrades', () => {
+test('selectCandidateTarget orders releases then dev then main, skips merged/terminal heads, and prevents downgrades', () => {
   const select = options => selectCandidateTarget({
     heads: [main, old, release],
     isAncestorFn: (base, tip) => (base === merged && tip === sha) || (base === sha && tip === ahead),
     ...options,
   });
   assert.deepEqual(select(), release);
+  assert.deepEqual(select({ heads: [main, dev] }), dev);
+  assert.deepEqual(select({ heads: [main, head('dev', sha)] }), main);
+  assert.deepEqual(select({ heads: [main, dev], allowDevBranch: false }), main);
   assert.deepEqual(select({ heads: [main, release, head('release/alpha', 'd'.repeat(40))] }).branch, 'release/alpha');
   assert.deepEqual(select({ heads: [old, main, head('release/same', sha)] }), main);
   assert.deepEqual(select({ allowReleaseBranches: false }), main);

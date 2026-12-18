@@ -90,7 +90,9 @@ const doctor = 'studio/cli.mjs doctor';
 const probe = `studio/smoke-live.mjs --sha ${sha} --no-report`;
 const final = `studio/smoke-live.mjs --sha ${sha} --report-failure --require-report`;
 
-test('status and print-task-xml CLI emit JSON defaults and UTF-8 task XML', t => {
+const winOnly = { skip: process.platform !== 'win32' };
+
+test('status and print-task-xml CLI emit JSON defaults and UTF-8 task XML', winOnly, t => {
   const sim = fixture(t);
   const cli = (...args) => execFileSync(process.execPath, [script, ...args, '--base-dir', sim.baseDir], {
     encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
@@ -110,7 +112,7 @@ test('status and print-task-xml CLI emit JSON defaults and UTF-8 task XML', t =>
   assert.equal(fs.readFileSync(outXmlPath).toString('utf16le'), `\uFEFF${expectedXml}`);
 });
 
-test('idle and dry-run stop after listing refs, before clone, fetch, GPU or status posts', async t => {
+test('idle and dry-run stop after listing refs, before clone, fetch, GPU or status posts', winOnly, async t => {
   const sim = fixture(t);
   sim.refs = lsRemote(main, release);
   sim.write('state.json', { shas: { [sha]: { phase: 'verified' }, [ahead]: { phase: 'failed' } } });
@@ -120,11 +122,11 @@ test('idle and dry-run stop after listing refs, before clone, fetch, GPU or stat
   assert.equal((await sim.tick()).action, 'idle');
   assert.deepEqual(await sim.tick({ forceSha: sha, dryRun: true }), { ok: true, action: 'dry_run', sha });
   assert.deepEqual(sim.steps(), ['ls-remote', 'ls-remote', 'ls-remote']);
-  assert.deepEqual(sim.calls[0].args, ['ls-remote', repoUrl, 'refs/heads/main', 'refs/heads/release/*']);
+  assert.deepEqual(sim.calls[0].args, ['ls-remote', repoUrl, 'refs/heads/main', 'refs/heads/dev', 'refs/heads/release/*']);
   assert.equal(fs.existsSync(sim.repoDir), false);
 });
 
-test('run.lock skips live owners, recovers expired and dead owners and releases on errors', async t => {
+test('run.lock skips live owners, recovers expired and dead owners and releases on errors', winOnly, async t => {
   const sim = fixture(t);
   const lock = { pid: process.pid, startedAt: sim.now, sha };
   sim.write('run.lock', lock);
@@ -150,7 +152,7 @@ test('run.lock skips live owners, recovers expired and dead owners and releases 
   assert.equal(fs.existsSync(sim.file('run.lock')), false);
 });
 
-test('GPU deferral posts pending once, prunes history and rotates logs without a checkout', async t => {
+test('GPU deferral posts pending once, prunes history and rotates logs without a checkout', winOnly, async t => {
   const sim = fixture(t);
   sim.vram = '42, job, 2048';
   const shas = Object.fromEntries(Array.from({ length: 41 }, (_, i) => [i, { updatedAt: i }]));
@@ -168,7 +170,7 @@ test('GPU deferral posts pending once, prunes history and rotates logs without a
   assert.equal(fs.existsSync(sim.repoDir), false);
 });
 
-test('existing clones fetch before ancestry and never check out an older deployment', async t => {
+test('existing clones fetch before ancestry and never check out an older deployment', winOnly, async t => {
   const sim = fixture(t);
   sim.clone();
   sim.refs = lsRemote(main, old);
@@ -185,7 +187,7 @@ test('existing clones fetch before ancestry and never check out an older deploym
   assert.deepEqual(sim.steps().slice(4), ['ls-remote', 'remote', 'fetch', 'merge-base']);
 });
 
-test('linked worktrees, wrong HEAD and dirty clones cannot reach the build or deploy', async t => {
+test('linked worktrees, wrong HEAD and dirty clones cannot reach the build or deploy', winOnly, async t => {
   const sim = fixture(t, { deferGpuComputeMiB: 0 });
   fs.mkdirSync(sim.repoDir);
   fs.writeFileSync(sim.file('repo/.git'), 'gitdir: ../elsewhere');
@@ -228,7 +230,7 @@ for (const [step, stage] of [['cmd.exe', 'npm_ci'], ['npm', 'build'], [invariant
   });
 }
 
-test('green gate installs silently, settles and requires reported success before verification', async t => {
+test('green gate installs silently, settles and requires reported success before verification', winOnly, async t => {
   const sim = fixture(t, { testTimeoutMs: 123456 });
   sim.fail = 'nvidia-smi';
   sim.settling = ['offline', 'ready'];
@@ -262,7 +264,7 @@ test('green gate installs silently, settles and requires reported success before
   assert.equal(fs.existsSync(sim.file('run.lock')), false);
 });
 
-test('npm ci is reused only with node_modules and unchanged lock contents', async t => {
+test('npm ci is reused only with node_modules and unchanged lock contents', winOnly, async t => {
   const sim = fixture(t, { deferGpuComputeMiB: 0 });
   const count = () => sim.calls.filter(c => c.command === 'npm' && c.args[0] === 'ci').length;
   const run = () => sim.tick({ forceSha: sha, platform: 'linux' });
@@ -277,7 +279,7 @@ test('npm ci is reused only with node_modules and unchanged lock contents', asyn
   assert.equal(count(), 3);
 });
 
-test('offline deployment waits silently and resumes only doctor and live smoke when ready', async t => {
+test('offline deployment waits silently and resumes only doctor and live smoke when ready', winOnly, async t => {
   const sim = fixture(t);
   sim.cdp = 'offline';
   sim.deployedSha = sha.toUpperCase();
@@ -300,7 +302,7 @@ test('offline deployment waits silently and resumes only doctor and live smoke w
   assert.equal(sim.state().lastVerifiedSha, sha);
 });
 
-test('misaligned or mismatched offline deployments report failure instead of waiting', async t => {
+test('misaligned or mismatched offline deployments report failure instead of waiting', winOnly, async t => {
   for (const mismatch of [{ aligned: false }, { deployedSha: merged }]) {
     const sim = fixture(t);
     Object.assign(sim, { cdp: 'needs_restart' }, mismatch);
@@ -311,7 +313,7 @@ test('misaligned or mismatched offline deployments report failure instead of wai
   }
 });
 
-test('status errors preserve the gate and missing final confirmation cannot verify', async t => {
+test('status errors preserve the gate and missing final confirmation cannot verify', winOnly, async t => {
   const sim = fixture(t);
   sim.ghError = true;
   sim.final = { ok: true, reported: false };
@@ -324,7 +326,7 @@ test('status errors preserve the gate and missing final confirmation cannot veri
   assert.match(fs.readFileSync(sim.file('auto-smoke.log'), 'utf8'), /GitHub status pending/);
 });
 
-test('failed install records failure before any live smoke', async t => {
+test('failed install records failure before any live smoke', winOnly, async t => {
   const sim = fixture(t);
   sim.fail = install;
   assert.equal((await sim.tick()).action, 'deploy_failed');

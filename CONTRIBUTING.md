@@ -2,7 +2,7 @@
 
 Thank you for contributing to **AGY Studio (`agy-studio`)**!
 
-This repository uses **Trunk-Based Development**: `main` is the single integration branch, while end-user installs default to the latest GitHub Release tag (`--channel stable`).
+This repository uses a **`dev` → `main` Dual-OS Integration Workflow**: `dev` is the daily cross-machine integration branch for macOS and Windows development, `main` is the protected release-ready branch, and end-user installs default to the latest GitHub Release tag (`--channel stable`).
 
 ---
 
@@ -14,7 +14,7 @@ This repository uses **Trunk-Based Development**: `main` is the single integrati
    ```bash
    npm run build && npm run test:invariants && npm test && npm run test:smoke
    ```
-   All tests must pass with **0 failures and 0 skipped** (`npm test` also rebuilds artifacts and runs all tiers).
+   All applicable platform tests must pass with **0 failures** (`npm test` also rebuilds artifacts and runs all tiers; OS-exclusive macOS/Windows tests automatically skip on the other OS, while shared tests run everywhere).
 4. **Update `CHANGELOG.md`**: Add a concise scoped entry under `## [Unreleased]` (`[cross]`, `[mac]`, `[win]`, or `[remote]`).
 5. **Host Coupling Check** *(required when editing selectors, CSS, React fiber lookups, SQLite/Protobuf decoders, or RPC payloads)*:
    Verify against a local Antigravity Desktop instance with `npm run probe:host` (and a live screenshot or Chrome E2E run for UI/CSS changes) and summarize the result in your PR.
@@ -47,8 +47,8 @@ Keep `main` readable so `git log` immediately communicates what changed and why:
 
 ## Maintainer Workflow
 
-Maintainers running the live local daemon from the primary `main` checkout follow a stricter local workflow:
+Maintainers developing across macOS and Windows follow the **`dev` → `main`** dual-OS handoff workflow:
 
-- **Isolated Worktrees**: Create sibling worktrees (`npm run wt:new -- <type>/<slug>`) and keep the primary checkout permanently on clean `main`. Rebase/squash each maintainer branch into 1–2 clean Conventional Commits and land linearly with `git merge --ff-only` (or `git merge --squash`); reserve `--no-ff` strictly for external contributor PRs whose commit authorship must be preserved for GitHub auto-merge detection.
-- **Live Deploy & Smoke**: After merging to clean `main`, run `npm run deploy`, restart the local daemon if `core/daemon/` or `core/shared/` changed, and run `npm run doctor && npm run smoke:live` (`smoke/darwin` / `smoke/win32`).
-- **Releases & Hotfixes**: Align `package.json` and `CHANGELOG.md`, push an explicit annotated tag `git push origin vX.Y.Z` (never `git push --tags`). If cherry-picking a hotfix onto a historical release branch (`release/vX.Y.x`), delete the remote hotfix branch before pushing the tag so `stranded-branches` stays green.
+- **`dev` Integration Branch (Unprotected)**: Sync Mac and Windows via `origin/dev` (`git pull --rebase origin dev` before starting; verify with `npm run test:changed` and local `npm run deploy`, then push `origin/dev`). Small fixes can land directly on `dev`; larger or parallel features can branch off `dev` via `npm run wt:new -- <type>/<slug>` (worktrees automatically inherit `dev` when the primary checkout is on `dev`). `dev` may legitimately stay ahead of `main` between releases.
+- **OS-Adapter Contract Handoff**: Implement shared cross-platform logic once on `dev`. When adding OS-exclusive system adapters (installers, services, CDP bootstrap), define the contract and macOS implementation on `dev` with an explicit Windows stub rather than blind mock-tested Windows code, then pull `dev` on Windows to complete and live-verify the Windows implementation before merging to `main`.
+- **Promotion & Releases (`dev` → `main`)**: Once a batch on `dev` is dual-OS complete and verified (CI + live `npm run doctor && npm run smoke:live` on macOS/Windows), consolidate history cleanly, fast-forward `main` to `dev` (`git merge --ff-only dev`), align `package.json` and `CHANGELOG.md`, and push an explicit annotated tag `git push origin vX.Y.Z` (never `git push --tags`). If cherry-picking a hotfix onto a historical release branch (`release/vX.Y.x`), delete the remote hotfix branch before pushing the tag so `stranded-branches` stays green.

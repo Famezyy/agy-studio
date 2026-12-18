@@ -178,9 +178,9 @@ test('ci.yml isolates tag-reuse read permissions, gates ci-gate & release safely
   const yml = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
   assert.match(
     yml,
-    /group:\s*\$\{\{\s*\(github\.event_name == 'pull_request' \|\| startsWith\(github\.ref, 'refs\/heads\/release\/'\)\) && format\('ci-\{0\}', github\.ref\) \|\| format\('ci-\{0\}-\{1\}', github\.ref, github\.run_id\)\s*\}\}/
+    /group:\s*\$\{\{\s*\(github\.event_name == 'pull_request' \|\| github\.ref == 'refs\/heads\/dev' \|\| startsWith\(github\.ref, 'refs\/heads\/release\/'\)\) && format\('ci-\{0\}', github\.ref\) \|\| format\('ci-\{0\}-\{1\}', github\.ref, github\.run_id\)\s*\}\}/
   );
-  assert.match(yml, /cancel-in-progress:\s*\$\{\{\s*github\.event_name == 'pull_request' \|\| startsWith\(github\.ref, 'refs\/heads\/release\/'\)\s*\}\}/);
+  assert.match(yml, /cancel-in-progress:\s*\$\{\{\s*github\.event_name == 'pull_request' \|\| github\.ref == 'refs\/heads\/dev' \|\| startsWith\(github\.ref, 'refs\/heads\/release\/'\)\s*\}\}/);
   assert.match(yml, /npm run test:invariants -- --skip-build/);
   assert.match(yml, /verify-tag-reuse:[\s\S]*?permissions:\s*\n\s*actions:\s*read\s*\n\s*contents:\s*read/);
   assert.match(yml, /needs\.verify-tag-reuse\.outputs\.reusable != 'true'/);

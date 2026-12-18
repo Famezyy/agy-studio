@@ -16,10 +16,11 @@ import { parseGitHubRepoSlug, postGitHubCommitStatus } from '../../studio/smoke-
 
 const DEFAULTS = {
   repoUrl: '', remote: 'origin', repoSlug: '', intervalMinutes: 3, deferGpuComputeMiB: 2048,
-  allowReleaseBranches: true, testTimeoutMs: 600000, settleAttempts: 6, settleIntervalMs: 3000,
+  allowDevBranch: true, allowReleaseBranches: true, testTimeoutMs: 600000, settleAttempts: 6, settleIntervalMs: 3000,
 };
 const STALE_MS = 45 * 60 * 1000;
 const MAIN = 'refs/heads/main';
+const DEV = 'refs/heads/dev';
 const RELEASES = 'refs/heads/release/*';
 
 export function resolveBaseDir({
@@ -90,7 +91,7 @@ export function buildAutoSmokeTaskBytes(options) {
 export function parseLsRemoteHeads(stdout) {
   const heads = [];
   for (const line of String(stdout || '').split(/\r?\n/)) {
-    const match = /^([0-9a-fA-F]{40})\s+(refs\/heads\/(main|release\/\S+))$/.exec(line);
+    const match = /^([0-9a-fA-F]{40})\s+(refs\/heads\/(main|dev|release\/\S+))$/.exec(line);
     if (!match || /[~^:?*\[\\\x00-\x1f\x7f]|\/\/|\/\.|\.\.|@\{|[/.]$|\.lock(\/|$)/.test(match[3])) continue;
     heads.push({ ref: match[2], branch: match[3], sha: match[1].toLowerCase() });
   }
@@ -98,12 +99,13 @@ export function parseLsRemoteHeads(stdout) {
 }
 
 export function selectCandidateTarget({
-  heads, state = {}, isAncestorFn, forceSha = '', allowReleaseBranches = true,
+  heads, state = {}, isAncestorFn, forceSha = '', allowDevBranch = true, allowReleaseBranches = true,
 }) {
   const main = heads.find(h => h.branch === 'main');
+  const dev = allowDevBranch ? heads.find(h => h.branch === 'dev') : null;
   const releases = allowReleaseBranches ? heads.filter(h => h.branch.startsWith('release/')) : [];
   releases.sort((a, b) => a.branch < b.branch ? -1 : a.branch > b.branch ? 1 : 0);
-  const targets = main ? [...releases, main] : releases;
+  const targets = [...releases, ...(dev ? [dev] : []), ...(main ? [main] : [])];
   if (forceSha) return targets.find(h => h.sha === forceSha.toLowerCase()) || null;
   if (state.lastVerifiedSha && targets.every(h => h.sha === state.lastVerifiedSha)) return null;
 
@@ -254,7 +256,8 @@ function createCheckout({ baseDir, repoDir, config, heads, fsImpl, run }) {
       throw new Error('Smoke clone remote does not match config.repoUrl');
     }
     const main = heads.some(h => h.ref === MAIN) ? [`${MAIN}:refs/remotes/${remote}/main`] : [];
-    run('git', ['fetch', '--prune', remote, ...main, `+${RELEASES}:refs/remotes/${remote}/release/*`]);
+    const dev = heads.some(h => h.ref === DEV) ? [`${DEV}:refs/remotes/${remote}/dev`] : [];
+    run('git', ['fetch', '--prune', remote, ...main, ...dev, `+${RELEASES}:refs/remotes/${remote}/release/*`]);
     fetched = true;
   }
   function isAncestorFn(sha, tip) {
@@ -367,11 +370,14 @@ async function executeTick(context) {
     if (!Number.isSafeInteger(config[field]) || config[field] < min) throw new Error(`Invalid config.${field}`);
   }
   const { run, nodeJson, npm } = createRunner({ ...context, config });
-  const refs = run('git', ['ls-remote', repoUrl, MAIN, RELEASES], { cwd: baseDir, timeout: 60000 });
+  const refs = run('git', ['ls-remote', repoUrl, MAIN, DEV, RELEASES], { cwd: baseDir, timeout: 60000 });
   const heads = parseLsRemoteHeads(refs);
   const repo = createCheckout({ baseDir, repoDir, config, heads, fsImpl, run });
   const target = selectCandidateTarget({
-    heads, state, forceSha, allowReleaseBranches: config.allowReleaseBranches, isAncestorFn: repo.isAncestorFn,
+    heads, state, forceSha,
+    allowDevBranch: config.allowDevBranch !== false,
+    allowReleaseBranches: config.allowReleaseBranches,
+    isAncestorFn: repo.isAncestorFn,
   });
   if (!target) return { ok: true, action: 'idle' };
   const { sha } = target;

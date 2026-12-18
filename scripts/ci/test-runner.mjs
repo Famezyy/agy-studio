@@ -522,9 +522,19 @@ export function detectGitChangedFiles(repoRoot = REPO_ROOT, baseRef = '') {
   let effectiveBase = String(baseRef || '').trim();
   if (!effectiveBase) {
     const curBranch = readGitLines(repoRoot, ['rev-parse', '--abbrev-ref', 'HEAD'])[0] || '';
-    if (curBranch && curBranch !== 'main' && curBranch !== 'master') {
-      const mb = readGitLines(repoRoot, ['merge-base', 'main', 'HEAD'])[0];
-      if (mb) effectiveBase = mb;
+    if (curBranch === 'dev') {
+      const mb = readGitLines(repoRoot, ['merge-base', 'origin/dev', 'HEAD'])[0];
+      if (mb && mb !== readGitLines(repoRoot, ['rev-parse', 'HEAD'])[0]) effectiveBase = mb;
+    } else if (curBranch && curBranch !== 'main' && curBranch !== 'master') {
+      const candidates = ['dev', 'main']
+        .map((ref) => readGitLines(repoRoot, ['merge-base', ref, 'HEAD'])[0])
+        .filter(Boolean);
+      if (candidates.length === 2 && candidates[0] !== candidates[1]) {
+        const dist = (sha) => Number(readGitLines(repoRoot, ['rev-list', '--count', `${sha}..HEAD`])[0] || Number.MAX_SAFE_INTEGER);
+        effectiveBase = dist(candidates[0]) <= dist(candidates[1]) ? candidates[0] : candidates[1];
+      } else if (candidates[0]) {
+        effectiveBase = candidates[0];
+      }
     }
   }
 

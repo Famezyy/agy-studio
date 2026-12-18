@@ -7,7 +7,7 @@
  *   2. When `main` has `package.json`, the tagged commit's `package.json` must match `main`'s
  *      package `name` (blocks legacy upstream `anti-claude` v2/v3 tags even when in `main` ancestry)
  *      and `version === tag.slice(1)` (override: `MAGA_ALLOW_TAG_MISMATCH=1`).
- *   3. No stranded unmerged remote branches outside `main`, `master`, or `wip/*`
+ *   3. No stranded unmerged remote branches outside `main`, `master`, `dev`, or `wip/*`
  *      (live `git ls-remote --heads <remote>`, override: `MAGA_ALLOW_STRANDED_TAG=1`).
  *   4. Both `smoke/darwin` and `smoke/win32` GitHub Commit Statuses are `success` on the
  *      dereferenced target commit SHA (GitHub remotes only; override: `MAGA_SKIP_SMOKE=1`).
@@ -65,7 +65,7 @@ export function parsePrePushLines(stdinText) {
 }
 
 function isExemptRemoteBranch(branch) {
-  return branch === 'main' || branch === 'master' || branch.startsWith('wip/');
+  return branch === 'main' || branch === 'master' || branch === 'dev' || branch.startsWith('wip/');
 }
 
 function resolveCommitSha(cwd, sha, { execFile, childEnv }) {

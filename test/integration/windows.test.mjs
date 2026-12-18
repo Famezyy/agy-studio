@@ -114,7 +114,9 @@ function createTempGitRepo(branch = 'main') {
   return fs.realpathSync(dir);
 }
 
-test('Windows CommandLineToArgvW tokenizer and quoter round-trip complex paths & flags', () => {
+const winOnly = { skip: process.platform !== 'win32' };
+
+test('Windows CommandLineToArgvW tokenizer and quoter round-trip complex paths & flags', winOnly, () => {
   const cases = [
     [
       'C:\\Program Files (x86)\\Antigravity\\Antigravity.exe',
@@ -137,7 +139,7 @@ test('Windows CommandLineToArgvW tokenizer and quoter round-trip complex paths &
   assert.equal(quoteWinArg('C:\\no-spaces\\node.exe'), 'C:\\no-spaces\\node.exe');
 });
 
-test('parseWinLaunchExtraArgs strips exe and debug port while preserving proxy flags and detecting custom profiles', () => {
+test('parseWinLaunchExtraArgs strips exe and debug port while preserving proxy flags and detecting custom profiles', winOnly, () => {
   const normal = parseWinLaunchExtraArgs(
     '"C:\\Program Files\\Antigravity\\Antigravity.exe" --proxy-server http://127.0.0.1:7890 --remote-debugging-port=9222'
   );
@@ -154,7 +156,7 @@ test('parseWinLaunchExtraArgs strips exe and debug port while preserving proxy f
   assert.equal(amb.hasAmbiguousArgs, true);
 });
 
-test('isAntigravityDesktopExe & parseWinMainProcesses distinguish Desktop from IDE and child processes', () => {
+test('isAntigravityDesktopExe & parseWinMainProcesses distinguish Desktop from IDE and child processes', winOnly, () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-win-app-'));
   try {
     const desktopDir = path.join(tmp, 'Local', 'Programs', 'Antigravity');
@@ -238,7 +240,7 @@ test('isAntigravityDesktopExe & parseWinMainProcesses distinguish Desktop from I
   }
 });
 
-test('waitForWinRelaunchReady waits for exit & lockfile release, and launches anyway if lockfile times out', async () => {
+test('waitForWinRelaunchReady waits for exit & lockfile release, and launches anyway if lockfile times out', winOnly, async () => {
   let aliveChecks = 0;
   let lockChecks = 0;
   let opened = 0;
@@ -301,7 +303,7 @@ test('waitForWinRelaunchReady waits for exit & lockfile release, and launches an
   assert.equal(opened, 2, 'must not launch duplicate instance when target process never exited');
 });
 
-test('Windows Scheduled Task XML, UTF-16LE BOM, VBS parser, CIM script, and Proxy reg parser work cleanly', () => {
+test('Windows Scheduled Task XML, UTF-16LE BOM, VBS parser, CIM script, and Proxy reg parser work cleanly', winOnly, () => {
   const nodePath = 'C:\\Program Files\\nodejs\\node.exe';
   const daemonScript = 'C:\\Users\\张三\\AppData\\Local\\agy-studio\\core\\daemon.mjs';
   const userDir = 'C:\\Users\\张三\\.gemini\\antigravity\\anti-claude\\user';
@@ -718,7 +720,7 @@ test('cdp-bootstrap decideBootstrapAutoRelaunchAction enforces autoRelaunch=fals
   }
 });
 
-test('installWinHeadlessLogTee writes and rotates daemon.log on win32 without mutating global console', () => {
+test('installWinHeadlessLogTee writes and rotates daemon.log on win32 without mutating global console', winOnly, () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-win-logtee-'));
   const logFile = path.join(dir, 'daemon.log');
   try {
@@ -759,7 +761,7 @@ test('installWinHeadlessLogTee writes and rotates daemon.log on win32 without mu
   }
 });
 
-test('readVersionFromAsar and getWinAntigravityFingerprint extract version from non-Squirrel app.asar safely', () => {
+test('readVersionFromAsar and getWinAntigravityFingerprint extract version from non-Squirrel app.asar safely', winOnly, () => {
   const buildTestAsar = (filesMap) => {
     const chunks = [];
     let offset = 0;
@@ -1280,7 +1282,7 @@ test('copyPathRecursiveSync copies nested non-ASCII/space dirs, honors force/fil
   }
 });
 
-test('Windows WinForms file/folder picker PowerShell scripts host dialogs under TopMost hidden owner Form', () => {
+test('Windows WinForms file/folder picker PowerShell scripts host dialogs under TopMost hidden owner Form', winOnly, () => {
   const filePs = buildWinFilePickerPsScript();
   const folderPs = buildWinFolderPickerPsScript();
   for (const [label, ps] of [['OpenFileDialog', filePs], ['FolderBrowserDialog', folderPs]]) {

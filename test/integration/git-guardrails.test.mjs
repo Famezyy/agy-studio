@@ -881,7 +881,7 @@ test('guard-release-tag blocks v* tag pushes when unmerged remote branches exist
     git(devA, ['commit', '-m', 'init main'], { MAGA_ALLOW_MAIN_COMMIT: '1' });
     git(devA, ['push', '-u', 'origin', 'main']);
 
-    // Clone devB and create wip/scratch on remote — wip/* must NOT block tag push
+    // Clone devB and create wip/scratch + dev on remote — wip/* and dev must NOT block tag push
     execFileSync('git', ['clone', bareOrigin, devB], { stdio: 'ignore' });
     setupClone(devB);
     git(devA, ['checkout', '-b', 'wip/experiment']);
@@ -889,6 +889,12 @@ test('guard-release-tag blocks v* tag pushes when unmerged remote branches exist
     git(devA, ['add', 'wip.txt']);
     git(devA, ['commit', '-m', 'wip commit']);
     git(devA, ['push', '-u', 'origin', 'wip/experiment']);
+    git(devA, ['checkout', 'main']);
+    git(devA, ['checkout', '-b', 'dev']);
+    fs.writeFileSync(path.join(devA, 'dev.txt'), 'dev\n', 'utf8');
+    git(devA, ['add', 'dev.txt']);
+    git(devA, ['commit', '-m', 'dev integration commit']);
+    git(devA, ['push', '-u', 'origin', 'dev']);
 
     git(devB, ['tag', '-a', 'v1.6.0', '-m', 'Release v1.6.0']);
     const wipAllowed = gitResult(devB, ['push', 'origin', 'v1.6.0']);

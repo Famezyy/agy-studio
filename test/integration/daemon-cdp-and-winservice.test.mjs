@@ -483,7 +483,7 @@ test('cdp-attach: full lifecycle (inject backoff, iframe theme sync, RPC/metrics
   await waitFor(() => roSockets[0].closedCount === 1 && skippedNonHostTargets.has(roPage.id), 1000, 5);
 });
 
-test('win-service: decodeVbsExpr & parseWinStartupVbs preserve literal & in Windows paths, quotes & Chr/ChrW', () => {
+test('win-service: decodeVbsExpr & parseWinStartupVbs preserve literal & in Windows paths, quotes & Chr/ChrW', { skip: process.platform !== 'win32' }, () => {
   for (const [input, expected] of [['"C:\\Users\\R&D\\node.exe" & " " & Chr(34) & "A""&""B" & ChrW( 20013 ) & Chr(38)', 'C:\\Users\\R&D\\node.exe "A"&"B中&'], [
     '""', ''], ['""""', '"'], ['"a"&"b"', 'ab']]) equal(winSvc.decodeVbsExpr(input), expected);
   const nodePath = 'C:\\Users\\R&D\\Program Files\\nodejs\\node.exe';
@@ -495,7 +495,7 @@ test('win-service: decodeVbsExpr & parseWinStartupVbs preserve literal & in Wind
   deepEqual(winSvc.parseWinStartupVbs('not a vbs file'), { nodePath: null, scriptPath: null, userDir: null });
 });
 
-test('win-service: TOCTOU ENOENT/EBUSY on pidFile does not crash inspectWinCoreDaemon or stopWinDaemonGracefully', () => {
+test('win-service: TOCTOU ENOENT/EBUSY on pidFile does not crash inspectWinCoreDaemon or stopWinDaemonGracefully', { skip: process.platform !== 'win32' }, () => {
   const pidFile = 'C:\\Users\\R&D\\state\\daemon.pid', stopFile = 'C:\\Users\\R&D\\state\\daemon-stop.signal';
   const vbsPath = 'C:\\Users\\R&D\\Startup\\Anti-Claude-Daemon.vbs', metaFile = 'C:\\Users\\R&D\\state\\win-daemon-meta.json';
   const makeToctouFs = (code) => ({ existsSync: (p) => p === pidFile, readFileSync: () => { const err = new Error(`${code}: vanished`); err.code = code; throw err;
@@ -508,7 +508,7 @@ test('win-service: TOCTOU ENOENT/EBUSY on pidFile does not crash inspectWinCoreD
   deepEqual(stopRes, { stopped: false });
 });
 
-test('win-service: ASAR parsing, Squirrel discovery, stableWinNodePath, XML, proxy reg & CIM', (t) => {
+test('win-service: ASAR parsing, Squirrel discovery, stableWinNodePath, XML, proxy reg & CIM', { skip: process.platform !== 'win32' }, (t) => {
   const dir = makeTempDir('agy-win-svc-', t); equal(winSvc.xmlEscape(`a&b<c>d"e'f`), 'a&amp;b&lt;c&gt;d&quot;e&apos;f');
   equal(winSvc.encodeUtf16LeWithBom('hi').subarray(0, 2).toString('hex'), 'fffe'); equal(winSvc.psSingleQuote("O'Reilly"), "'O''Reilly'");
   equal(winSvc.getCurrentWinUserId({ USERDOMAIN: 'CORP', USERNAME: 'alice' }), 'CORP\\alice'); equal(winSvc.getCurrentWinUserId({ USERNAME: 'bob' }), 'bob');
@@ -555,7 +555,7 @@ test('win-service: ASAR parsing, Squirrel discovery, stableWinNodePath, XML, pro
   equal(winSvc.runWindowsCimCreate('cmd', 'C:\\', { spawnSyncFn: () => ({ status: 1 }) }), false);
 });
 
-test('win-service: ensureWinCoreDaemon, disableWinCoreDaemon, inspectWinCoreDaemon, stopWinDaemonGracefully & shortcuts', () => {
+test('win-service: ensureWinCoreDaemon, disableWinCoreDaemon, inspectWinCoreDaemon, stopWinDaemonGracefully & shortcuts', { skip: process.platform !== 'win32' }, () => {
   const base = 'C:\\Users\\R&D', pidFile = `${base}\\state\\daemon.pid`, stopFile = `${base}\\state\\daemon-stop.signal`;
   const metaFile = `${base}\\state\\win-daemon-meta.json`, vbsPath = `${base}\\Startup\\Anti-Claude-Daemon.vbs`;
   const shortcutPath = `${base}\\Programs\\Antigravity (AGY Studio).lnk`, nodePath = `${base}\\node.exe`;

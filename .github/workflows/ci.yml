@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, 'release/*']
+    branches: [main, dev, 'release/*']
     tags: ['v*']
   pull_request:
   workflow_dispatch:
@@ -20,8 +20,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ (github.event_name == 'pull_request' || startsWith(github.ref, 'refs/heads/release/')) && format('ci-{0}', github.ref) || format('ci-{0}-{1}', github.ref, github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || startsWith(github.ref, 'refs/heads/release/') }}
+  group: ${{ (github.event_name == 'pull_request' || github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/heads/release/')) && format('ci-{0}', github.ref) || format('ci-{0}-{1}', github.ref, github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/heads/release/') }}
 
 jobs:
   changes:
@@ -173,7 +173,12 @@ jobs:
           else
             TARGET_REF="origin/main"
           fi
-          stranded="$(git branch -r --no-merged "$TARGET_REF" | grep -vE '^\s*origin/(HEAD|main|wip/.+)$' | sed 's/^[[:space:]]*//' || true)"
+          stranded="$(git branch -r --no-merged "$TARGET_REF" | grep -vE '^\s*origin/(HEAD|main|dev|wip/.+)$' | sed 's/^[[:space:]]*//' || true)"
+          if git rev-parse --verify origin/dev >/dev/null 2>&1; then
+            if ! git merge-base --is-ancestor origin/dev "$TARGET_REF" 2>/dev/null; then
+              echo "::notice::origin/dev is ahead of ${TARGET_REF} (normal for in-progress dual-OS integration; merge dev -> main before full releases)."
+            fi
+          fi
           if [[ -n "$stranded" ]]; then
             list="$(printf '%s' "$stranded" | tr '\n' ',' | sed 's/,$//')"
             if [[ "${{ github.ref_type }}" == "tag" ]]; then

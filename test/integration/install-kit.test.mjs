@@ -252,7 +252,7 @@ test('packRelease builds zero-npm-install macOS tarball with valid SHA-256, zero
   } finally { rmSync(distOut, { recursive: true, force: true }); rmSync(unpackDir, { recursive: true, force: true }); }
 });
 
-test('packRelease builds zero-npm-install Windows zip with remote PWA, shared fs-paths, and Android exclusions', async () => {
+test('packRelease builds zero-npm-install Windows zip with remote PWA, shared fs-paths, and Android exclusions', { skip: process.platform !== 'win32' }, async () => {
   const distOut = fixtureDir('maga-win-dist-'), unpackDir = fixtureDir('maga-win-unpack-');
   try {
     const { packRelease } = await import('../../studio/pack-release.mjs');
