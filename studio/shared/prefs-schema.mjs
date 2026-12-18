@@ -193,6 +193,8 @@ export const DEFAULT_STUDIO_PREFS = Object.freeze({
   customizeModelList: false,
   hiddenModels: [],
   defaultTierByFamily: { 'Gemini 4 Neon': 'high' },
+  newChatProjectModel: 'orchestrator:gemini-4-neon-xhigh',
+  newChatStandaloneModel: 'gemini-4-hydrogen-high',
   // Effort Bar & Orchestrator Visual Themes
   effortTheme: 'auto',
   geminiTheme: 'physical',
@@ -592,6 +594,28 @@ function sanitizeMetaString(raw, fallback = '') {
   return cleaned.length > 64 ? cleaned.slice(0, 64) : cleaned;
 }
 
+export function sanitizeNewChatModelPref(raw, fallback = '') {
+  const pick = typeof raw === 'string' ? raw : typeof fallback === 'string' ? fallback : '';
+  const cleaned = pick.replace(/[\x00-\x1f\x7f]/g, '').trim();
+  if (!cleaned) return '';
+  if (/^orchestrator\s*:/i.test(cleaned)) {
+    const rest = cleaned.replace(/^orchestrator\s*:/i, '').trim();
+    const normalized = `orchestrator:${rest || 'default'}`;
+    return normalized.length > 96 ? normalized.slice(0, 96) : normalized;
+  }
+  return cleaned.length > 96 ? cleaned.slice(0, 96) : cleaned;
+}
+
+export function parseNewChatModelPref(raw) {
+  const value = sanitizeNewChatModelPref(raw, '');
+  if (!value) return { enabled: false, orchestrator: false, target: '' };
+  if (value.startsWith('orchestrator:')) {
+    const target = value.slice('orchestrator:'.length).trim();
+    return { enabled: true, orchestrator: true, target: target || 'default' };
+  }
+  return { enabled: true, orchestrator: false, target: value };
+}
+
 export function sanitizeStudioPrefs(raw, defaults = DEFAULT_STUDIO_PREFS) {
   const def = defaults && typeof defaults === 'object' ? defaults : DEFAULT_STUDIO_PREFS;
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
@@ -652,6 +676,14 @@ export function sanitizeStudioPrefs(raw, defaults = DEFAULT_STUDIO_PREFS) {
     customizeModelList: boolOr('customizeModelList', def.customizeModelList),
     hiddenModels,
     defaultTierByFamily,
+    newChatProjectModel: sanitizeNewChatModelPref(
+      src.newChatProjectModel,
+      typeof def.newChatProjectModel === 'string' ? def.newChatProjectModel : DEFAULT_STUDIO_PREFS.newChatProjectModel
+    ),
+    newChatStandaloneModel: sanitizeNewChatModelPref(
+      src.newChatStandaloneModel,
+      typeof def.newChatStandaloneModel === 'string' ? def.newChatStandaloneModel : DEFAULT_STUDIO_PREFS.newChatStandaloneModel
+    ),
     effortTheme: enumOr('effortTheme', def.effortTheme),
     geminiTheme: enumOr('geminiTheme', def.geminiTheme),
     claudeTheme: enumOr('claudeTheme', def.claudeTheme),

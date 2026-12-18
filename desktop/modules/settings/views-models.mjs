@@ -7,7 +7,7 @@ import {
 } from '../../core/dom.mjs';
 import { resolveActiveWorkspacePath, asList, isCallable, isFiniteNumber, isString, trimText } from '../../core/env.mjs';
 import { fragmentWithDoc, h } from '../../../studio/shared/dom-kit.mjs';
-import { isSameRepoAllowlistPath, normalizeRepoAllowlistPath } from '../../../studio/shared/prefs-schema.mjs';
+import { DEFAULT_STUDIO_PREFS, isSameRepoAllowlistPath, normalizeRepoAllowlistPath, parseNewChatModelPref } from '../../../studio/shared/prefs-schema.mjs';
 import { TIER_NAMES, TIER_ORDER } from './constants.mjs';
 import {
   settingsElement, mapLocalizedOptions, renderActionBtn, renderCard, renderDescRow, renderDrillRow,
@@ -21,6 +21,83 @@ const EFFORT_THEME_OPTIONS = [
   ['claude', 'Claude', 'Claude'],
   ['codex', 'Codex', 'Codex'],
 ];
+
+const FALLBACK_PLANNER_OPTIONS = [
+  { value: 'orchestrator:gemini-4-neon-xhigh', label: 'Orchestrator · Gemini 4 Neon (Extra)' },
+  { value: 'orchestrator:gemini-4-carbon-high', label: 'Orchestrator · Gemini 4 Carbon (High)' },
+  { value: 'orchestrator:claude-opus-5-5-high', label: 'Orchestrator · Claude Opus 5.5 (High)' },
+];
+
+const FALLBACK_DIRECT_OPTIONS = [
+  { value: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)' },
+  { value: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },
+  { value: 'gemini-4-neon-xhigh', label: 'Gemini 4 Neon (Extra)' },
+];
+
+function formatDisplayLabel(label) {
+  return trimText(label).replace(/\(\s*XHigh\s*\)/gi, '(Extra)');
+}
+
+function buildNewChatModelSelect(prefKey, currentVal, catalog, L, doc) {
+  const cur = isString(currentVal) ? trimText(currentVal) : '';
+  const seen = new Set(['']);
+  const plannerOpts = [];
+  for (const opt of asList(catalog?.planners)) {
+    const rawId = trimText(opt?.modelId) || trimText(opt?.label);
+    if (!rawId) continue;
+    const value = /^orchestrator:/i.test(rawId) ? rawId : `orchestrator:${rawId}`;
+    if (seen.has(value)) continue;
+    seen.add(value);
+    plannerOpts.push({ value, label: `Orchestrator · ${formatDisplayLabel(opt?.label || rawId)}` });
+  }
+  const finalPlanners = plannerOpts.length
+    ? plannerOpts
+    : FALLBACK_PLANNER_OPTIONS.filter((opt) => {
+        if (seen.has(opt.value)) return false;
+        seen.add(opt.value);
+        return true;
+      });
+
+  const directOpts = [];
+  for (const fam of asList(catalog?.families)) {
+    for (const item of asList(fam?.items)) {
+      const value = trimText(item?.modelId) || trimText(item?.label);
+      if (!value || seen.has(value)) continue;
+      seen.add(value);
+      directOpts.push({ value, label: formatDisplayLabel(item?.label || value) });
+    }
+  }
+  const finalDirect = directOpts.length
+    ? directOpts
+    : FALLBACK_DIRECT_OPTIONS.filter((opt) => {
+        if (seen.has(opt.value)) return false;
+        seen.add(opt.value);
+        return true;
+      });
+
+  const makeOpt = (value, label, isSelected = cur === value) =>
+    h('option', { value, selected: isSelected, doc }, label);
+
+  const children = [
+    makeOpt('', L('跟随系统（不自动切换）', 'Follow host (off)')),
+    h('optgroup', { label: L('编排器（Orchestrator）', 'Orchestrator'), doc }, finalPlanners.map((opt) => makeOpt(opt.value, opt.label))),
+    h('optgroup', { label: L('单模型', 'Direct model'), doc }, finalDirect.map((opt) => makeOpt(opt.value, opt.label))),
+  ];
+
+  if (cur && !seen.has(cur)) {
+    const parsed = parseNewChatModelPref(cur);
+    const fallbackLabel = parsed.orchestrator
+      ? `Orchestrator · ${formatDisplayLabel(parsed.target)}`
+      : formatDisplayLabel(parsed.target || cur);
+    children.push(makeOpt(cur, fallbackLabel, true));
+  }
+
+  return h(
+    'select',
+    { className: 'agy-ms-select', 'data-ms-studio-select': prefKey, value: cur, doc },
+    children
+  );
+}
 
 export function getHostExecutorSummary(catalog, val, L) {
   if (val && val !== 0) {
@@ -97,6 +174,10 @@ export function renderL2Models(p = {}, catalog = {}, { studioPrefs, state = {}, 
     { className: 'agy-ms-select', 'data-ms-host': 'orchestratorExecutorModel', disabled: !hostStoreReady, doc },
     execOpts.map((opt) => h('option', { value: String(opt.value), selected: Number(execVal) === Number(opt.value), doc }, opt.label))
   );
+  const projectModelVal = p?.newChatProjectModel === undefined ? DEFAULT_STUDIO_PREFS.newChatProjectModel : p.newChatProjectModel;
+  const standaloneModelVal = p?.newChatStandaloneModel === undefined ? DEFAULT_STUDIO_PREFS.newChatStandaloneModel : p.newChatStandaloneModel;
+  const projectModelSelect = buildNewChatModelSelect('newChatProjectModel', projectModelVal, catalog, L, doc);
+  const standaloneModelSelect = buildNewChatModelSelect('newChatStandaloneModel', standaloneModelVal, catalog, L, doc);
 
   const tierCount = Object.keys(p?.defaultTierByFamily || {}).length;
   const catalogFamilies = asList(catalog?.families);
@@ -128,6 +209,18 @@ export function renderL2Models(p = {}, catalog = {}, { studioPrefs, state = {}, 
           L('默认执行模型（Orchestrator）', 'Default execution model (Orchestrator)'),
           L('新开 Orchestrator 对话时执行步骤与子代理所使用的模型', 'Model used for execution steps in new Orchestrator conversations'),
           execSelect,
+          doc
+        ),
+        renderStackRow(
+          L('项目内新对话默认模型', 'Default model for project chats'),
+          L('在项目内新建对话时自动切换（手动改选后不会覆盖）', 'Auto-selected for new chats inside a project (never overrides manual picks)'),
+          projectModelSelect,
+          doc
+        ),
+        renderStackRow(
+          L('项目外新对话默认模型', 'Default model for standalone chats'),
+          L('在项目外单独新建对话时自动切换（可设为“跟随系统”关闭）', 'Auto-selected for new chats outside any project (set Follow host to disable)'),
+          standaloneModelSelect,
           doc
         ),
         renderSwitchRow(

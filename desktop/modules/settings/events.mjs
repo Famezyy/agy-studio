@@ -750,6 +750,11 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
       }
       return;
     }
+    if (target.matches?.('select[data-ms-studio-select]')) {
+      const key = readAttr(target, 'data-ms-studio-select');
+      if (key) { studioPrefs.patch({ [key]: String(target.value ?? '') }); flashLocal(); }
+      return;
+    }
     if (target.matches?.('input[data-ms-ap-range]')) {
       const key = readAttr(target, 'data-ms-ap-range'), numVal = Number(target.value);
       if (key && isFiniteNumber(numVal)) { studioPrefs.patch({ [key]: Math.round(numVal) }); flashLocal(); }

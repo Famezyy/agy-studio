@@ -1154,3 +1154,81 @@ test('Unified sidebar motion aligns Settings drawer, Overview panel, and Aux sid
     assert.equal(drawer.querySelector('#agy-maga-settings-root'), null, 'unmounts drawer root synchronously on immediate close');
   } finally { rt.dispose(); studioPrefs.dispose(); }
 });
+
+test('Models L2 renders scoped new-chat model selects with defaults, Follow host preservation, custom fallback, and change patching', async t => {
+  const env = withDom(t, panelHtml, { url: 'http://127.0.0.1/c/conv-scoped-models' });
+  const { doc, window } = env;
+  const L = (_zh, en) => en;
+  const { studioPrefs, rt } = settingsRuntime();
+  try {
+    const catalog = {
+      planners: [
+        { label: 'Gemini 4 Neon (XHigh)', modelId: 'gemini-4-neon-xhigh', value: 101 },
+        { label: 'Gemini 4 Carbon (High)', modelId: 'gemini-4-carbon-high', value: 102 },
+      ],
+      families: [
+        {
+          name: 'Gemini 4 Hydrogen',
+          displayName: 'Gemini 4 Hydrogen',
+          items: [{ label: 'Gemini 4 Hydrogen (High)', tier: 'high', value: 201, modelId: 'gemini-4-hydrogen-high' }],
+        },
+        {
+          name: 'Gemini 4 Neon',
+          displayName: 'Gemini 4 Neon',
+          items: [{ label: 'Gemini 4 Neon (High)', tier: 'high', value: 202, modelId: 'gemini-4-neon-high' }],
+        },
+      ],
+      executors: [],
+    };
+
+    // 1. Undefined prefs fall back to DEFAULT_STUDIO_PREFS and format (XHigh) -> (Extra)
+    const defaultHost = doc.createElement('div');
+    defaultHost.appendChild(renderL2Models({}, catalog, { studioPrefs, state: {}, L, doc }));
+    const projSel = defaultHost.querySelector('select[data-ms-studio-select="newChatProjectModel"]');
+    const standSel = defaultHost.querySelector('select[data-ms-studio-select="newChatStandaloneModel"]');
+    assert.ok(projSel && standSel, 'renders both scoped new-chat model selects');
+    assert.equal(projSel.value, 'orchestrator:gemini-4-neon-xhigh');
+    assert.equal(standSel.value, 'gemini-4-hydrogen-high');
+    assert.equal(projSel.querySelector('option[value=""]')?.textContent, 'Follow host (off)');
+    assert.equal(standSel.querySelector('option[value=""]')?.textContent, 'Follow host (off)');
+    assert.equal(
+      projSel.querySelector('option[value="orchestrator:gemini-4-neon-xhigh"]')?.textContent,
+      'Orchestrator · Gemini 4 Neon (Extra)'
+    );
+
+    // 2. Explicit empty string preserves Follow host ('') and unlisted values get a fallback option
+    const customHost = doc.createElement('div');
+    customHost.appendChild(renderL2Models(
+      { newChatProjectModel: '', newChatStandaloneModel: 'orchestrator:custom-planner-v9' },
+      { planners: [], families: [], executors: [] },
+      { studioPrefs, state: {}, L, doc }
+    ));
+    const emptyProjSel = customHost.querySelector('select[data-ms-studio-select="newChatProjectModel"]');
+    const fallbackStandSel = customHost.querySelector('select[data-ms-studio-select="newChatStandaloneModel"]');
+    assert.equal(emptyProjSel.value, '', 'preserves explicit empty string as Follow host');
+    assert.equal(fallbackStandSel.value, 'orchestrator:custom-planner-v9', 'preserves unlisted saved pref');
+    assert.equal(
+      fallbackStandSel.querySelector('option[value="orchestrator:custom-planner-v9"]')?.textContent,
+      'Orchestrator · custom-planner-v9'
+    );
+
+    // 3. Firing change event patches studioPrefs cleanly (and re-rendered select reflects persisted value)
+    rt.sync();
+    rt.selectCategory('models');
+    await flush();
+    const getLiveProjSel = () => doc.querySelector('#ag-claude-ux-settings-panel select[data-ms-studio-select="newChatProjectModel"]');
+    const liveProjSel = getLiveProjSel();
+    assert.ok(liveProjSel, 'mounted models panel renders newChatProjectModel select');
+    liveProjSel.value = '';
+    liveProjSel.dispatchEvent(new window.Event('change', { bubbles: true }));
+    await flush();
+    assert.equal(studioPrefs.get().newChatProjectModel, '');
+    const afterEmptySel = getLiveProjSel();
+    assert.equal(afterEmptySel?.value, '');
+    afterEmptySel.value = 'gemini-4-neon-high';
+    afterEmptySel.dispatchEvent(new window.Event('change', { bubbles: true }));
+    await flush();
+    assert.equal(studioPrefs.get().newChatProjectModel, 'gemini-4-neon-high');
+    assert.equal(getLiveProjSel()?.value, 'gemini-4-neon-high');
+  } finally { rt.dispose(); studioPrefs.dispose(); }
+});

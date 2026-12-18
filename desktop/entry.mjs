@@ -34,6 +34,7 @@ import { createDesktopMetrics } from './core/metrics-bus.mjs';
 import { createCustomRuntime } from './core/runtime-ctx.mjs';
 import { readLiveTrajectoryContext } from './core/trajectory-reader.mjs';
 import { createModelApi } from './core/model-api.mjs';
+import { createNewChatDefaultsRuntime } from './modules/new-chat-defaults.mjs';
 import { createStepStreamModule } from './modules/step-stream.mjs';
 import { createI18nModule } from './modules/i18n.mjs';
 import { createInlineUndoModule } from './modules/inline-undo.mjs';
@@ -108,6 +109,7 @@ function registerFeatures(rt, desktop, setCodexJobsNotifier, setAutomationNotifi
     runtime: rt, studioPrefs, appearance, mountEffortBar, mountOrchestratorSwitch, motionThemes, shadowCss,
     labelsByLang: CAPSULE_LABELS,
   });
+  const newChatDefaults = createNewChatDefaultsRuntime({ rt, studioPrefs, modelApi: rt.modelApi });
   kernel.register({ id: 'dom-flags', ...createDomFlagsFeature() });
 
   // Remove any stale legacy Row-1 pill DOM nodes before the first kernel write (hot-reload safety)
@@ -137,6 +139,7 @@ function registerFeatures(rt, desktop, setCodexJobsNotifier, setAutomationNotifi
   kernel.register({ id: 'footer-unified', ...footer });
   kernel.register({ id: 'overview-usage', ...usage });
   kernel.register({ id: 'studio-settings', ...studioSettings });
+  kernel.register({ id: 'new-chat-defaults', ...newChatDefaults });
   const offPrefsSync = studioPrefs.subscribe((_, reason) => {
     if (reason === 'base-module' || reason === 'reset-all' || reason === 'import' || reason === 'daemon-hydrate') {
       kernel.markDirty(['all'], true);
@@ -172,7 +175,7 @@ function mountDesktop(context) {
     writeAttr(docRoot, ATTR_AG_UX_LANG, FEAT.i18n ? 'zh' : 'en');
     writeAttr(docRoot, ATTR_AG_CJK_SCALE, rt.getCjkScale());
   }
-  const modelApi = createModelApi(rt);
+  const modelApi = rt.modelApi = createModelApi(rt);
   rt.getExecutorBaseIds = modelApi.getExecutorBaseIds;
   const stepStream = rt.stepStream = createStepStreamModule(rt);
   const i18n = rt.i18n = createI18nModule(rt);

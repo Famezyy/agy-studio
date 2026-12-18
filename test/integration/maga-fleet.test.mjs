@@ -135,7 +135,7 @@ test('maga-fleet agent frontmatter, tool allowlist, max_depth=1, rules <=1000B',
     /runner.*worker.*inherit/i, /Orchestrator Split/i]) match(rulesText, pattern);
   match(rulesText, /workspace:"share"/);
   for (const text of [delegateSkill, rulesText]) {
-    match(text, /Step-0.*Gemini 4 Neon \(High\).*clear fixes.*Orchestrator.*only for unconverged architecture/i);
+    match(text, /Step-0.*project.*Orchestrator.*XHigh.*High.*standalone.*Gemini 4 Hydrogen \(High\).*Gemini 4 Neon \(High\).*trivial single-file/i);
     match(text, /topology.*one-way.*invoke_subagent.*>=3.*shared-board/i);
     match(text, /gemini-4-neon-low/);
     match(text, /review-carbon.*strictly for Codex-authored.*review.*never.*routine audits/i);
