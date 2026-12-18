@@ -52,6 +52,11 @@ defineRpc('project.task.save', { handler: (payload) => saveProjectScheduledTask(
 defineRpc('project.task.delete', { handler: (payload) => deleteProjectScheduledTask(payload) });
 
 defineLazyService(
+  ['project.map.synthesize'],
+  () => import('../../services/project-map-synthesis.mjs'), 'handleProjectMapSynthesisRpc'
+);
+
+defineLazyService(
   ['project.suggestions.get', 'project.suggestionsConfig.get', 'project.suggestionsConfig.save', 'project.suggestionsConfig.test'],
   () => import('../../services/project-suggestions.mjs'), 'handleProjectSuggestionsRpc', { readWorkspaceStatus: readProjectWorkspaceStatusAsync }
 );
