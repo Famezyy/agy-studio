@@ -4,7 +4,7 @@
 
 - **OS**: macOS (Apple Silicon / Intel) or Windows 10/11 (x64 / ARM64). Linux is not supported yet.
 - **Runtime**: Node.js 22+
-- **Host**: Google Antigravity Desktop 2.0 (`2.33–2.40`; daily-tested on macOS `2.40.0`)
+- **Host**: Google Antigravity Desktop 2.0 (`2.33–2.41`; daily-tested on macOS `2.41.1`)
 
 ## 1. Install with One AI Prompt (Recommended)
 
@@ -83,5 +83,5 @@ bash ./uninstall.sh
 
 AGY Studio runs through a local background daemon, runtime injection scripts, and standalone plugins without modifying the official Antigravity installation, so official updates continue working normally.
 
-- **macOS**: Daily-tested on Antigravity `2.40.0` (compatible with `2.33–2.40`).
+- **macOS**: Daily-tested on Antigravity `2.41.1` (compatible with `2.33–2.41`).
 - **Windows 10/11**: Passes automated CI; not yet long-term real-machine tested.

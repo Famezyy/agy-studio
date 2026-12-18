@@ -171,7 +171,7 @@ powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\agy-studio\uninstall
 
 Full instructions are in [INSTALL.md](./INSTALL.md).
 
-**How it runs & platform status**: AGY Studio runs via a local background daemon, runtime injection scripts, and standalone plugins without modifying the official Antigravity installation, so official updates continue working normally. Daily-tested on macOS with Antigravity `2.40.0` (compatible with `2.33–2.40`); Windows passes automated CI but hasn't had long-term real-machine testing yet.
+**How it runs & platform status**: AGY Studio runs via a local background daemon, runtime injection scripts, and standalone plugins without modifying the official Antigravity installation, so official updates continue working normally. Daily-tested on macOS with Antigravity `2.41.1` (compatible with `2.33–2.41`); Windows passes automated CI but hasn't had long-term real-machine testing yet.
 
 ---
 

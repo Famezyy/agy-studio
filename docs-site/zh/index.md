@@ -55,7 +55,7 @@ import { withBase } from 'vitepress';
 <div class="agy-quickstart-panel">
 <div class="agy-quickstart-head">
 <h2>快速开始</h2>
-<span class="agy-quickstart-meta">macOS / Windows 10/11 · Node.js 22+ · Antigravity Desktop 2.0（兼容 2.33–2.40 · macOS 2.40.0 实测）</span>
+<span class="agy-quickstart-meta">macOS / Windows 10/11 · Node.js 22+ · Antigravity Desktop 2.0（兼容 2.33–2.41 · macOS 2.41.1 实测）</span>
 </div>
 
 ```text
@@ -73,7 +73,7 @@ import { withBase } from 'vitepress';
 </div>
 <div class="agy-trust-item">
 <span class="agy-trust-label">macOS 实测 · Windows CI</span>
-<span class="agy-trust-desc">macOS 在 Antigravity <code>2.40.0</code> 上日常实测（兼容 <code>2.33–2.40</code>）；Windows 自动化 CI 全绿。</span>
+<span class="agy-trust-desc">macOS 在 Antigravity <code>2.41.1</code> 上日常实测（兼容 <code>2.33–2.41</code>）；Windows 自动化 CI 全绿。</span>
 </div>
 <div class="agy-trust-item">
 <span class="agy-trust-label">MIT 开源</span>

@@ -55,7 +55,7 @@ import { withBase } from 'vitepress';
 <div class="agy-quickstart-panel">
 <div class="agy-quickstart-head">
 <h2>Quick Start</h2>
-<span class="agy-quickstart-meta">macOS &amp; Windows 10/11 · Node.js 22+ · Antigravity Desktop 2.0 (2.33–2.40 · macOS 2.40.0 verified)</span>
+<span class="agy-quickstart-meta">macOS &amp; Windows 10/11 · Node.js 22+ · Antigravity Desktop 2.0 (2.33–2.41 · macOS 2.41.1 verified)</span>
 </div>
 
 ```text
@@ -73,7 +73,7 @@ Read https://raw.githubusercontent.com/LiWithDream/agy-studio/main/INSTALL.md an
 </div>
 <div class="agy-trust-item">
 <span class="agy-trust-label">macOS verified · Windows CI</span>
-<span class="agy-trust-desc">Daily-tested on macOS with Antigravity <code>2.40.0</code> (<code>2.33–2.40</code>); Windows passes automated CI.</span>
+<span class="agy-trust-desc">Daily-tested on macOS with Antigravity <code>2.41.1</code> (<code>2.33–2.41</code>); Windows passes automated CI.</span>
 </div>
 <div class="agy-trust-item">
 <span class="agy-trust-label">MIT open-source</span>

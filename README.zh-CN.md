@@ -171,7 +171,7 @@ powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\agy-studio\uninstall
 
 完整步骤见 [INSTALL.md](./INSTALL.md)。
 
-**运行机制与平台现状**：AGY Studio 通过本机后台进程、启动后注入脚本和独立插件运行，不改动 Antigravity 官方安装包，支持随官方版本照常更新。macOS 在 Antigravity `2.40.0` 上日常实测（兼容 `2.33–2.40`）；Windows 目前自动化 CI 全绿，尚未在实机上长期运行。
+**运行机制与平台现状**：AGY Studio 通过本机后台进程、启动后注入脚本和独立插件运行，不改动 Antigravity 官方安装包，支持随官方版本照常更新。macOS 在 Antigravity `2.41.1` 上日常实测（兼容 `2.33–2.41`）；Windows 目前自动化 CI 全绿，尚未在实机上长期运行。
 
 ---
 
