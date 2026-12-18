@@ -1,5 +1,5 @@
 /**
- * Pure-DOM in-place Project Document, Memory, Proposals & Locks modal for the Project Workbench.
+ * Pure-DOM in-place Project Document, Memory & Locks modal for the Project Workbench.
  * - AGENTS.md uses project.context.{read,save} (preserving managed metadata & attachments).
  * - .agents/rules/*.md & .agents/memory/*.md use sandboxed project.doc.{read,save} with baseHash.
  * - Never jumps out to generic AGY Studio Settings.
@@ -7,7 +7,7 @@
 import {
   actionButton, bindEvent, classDiv, classSpan, findOne, h, setChildren,
 } from '../../core/dom.mjs';
-import { asList, asText, isArray, lowerText, trimText } from '../../core/env.mjs';
+import { asList, asText, lowerText, trimText } from '../../core/env.mjs';
 import { dispatchWindowCustomEvent, rpcReady } from '../../core/ui-helpers.mjs';
 import { EVENT_GUIDELINES_UPDATED } from '../../core/dom.mjs';
 import { desktopRpc } from '../../../studio/shared/rpc-client.mjs';
@@ -210,33 +210,6 @@ export function createProjectDocModal({ rtState, L, closeProjectsModal, showProj
     }
   }
 
-  async function handleProposal(st, proposalId, cid, apply) {
-    if (st.busy || !rpcReady()) return;
-    st.busy = true;
-    st.error = '';
-    render();
-    try {
-      const res = await desktopRpc.studio.guidelines[apply ? 'save' : 'dismiss']({
-        proposalId, cascadeId: cid || '', repoRoot: st.dirPath,
-      }).catch(() => null);
-      if (!isCurrent(st)) return;
-      if (!res?.ok) {
-        st.error = L(`操作失败（${res?.error || 'failed'}）`, `Action failed (${res?.error || 'failed'})`);
-        return;
-      }
-      await refreshGuidelines(st);
-      if (!isCurrent(st)) return;
-      st.onUpdated?.();
-      dispatchWindowCustomEvent(EVENT_GUIDELINES_UPDATED);
-      showProjectsFloatingNotice?.(apply ? L('✓ 已采纳规则建议', '✓ Rule proposal applied') : L('已忽略该规则建议', 'Proposal dismissed'));
-    } finally {
-      if (isCurrent(st)) {
-        st.busy = false;
-        render();
-      }
-    }
-  }
-
   async function handleMemoryAction(st, request, success) {
     if (st.busy || !rpcReady()) return;
     st.busy = true;
@@ -320,55 +293,6 @@ export function createProjectDocModal({ rtState, L, closeProjectsModal, showProj
     );
   }
 
-  function renderProposalsBody(st, doc) {
-    const proposals = asList(st.guidelines?.pendingProposals).filter(Boolean);
-    if (!proposals.length) {
-      return classDiv(h, 'ag-pm-doc-empty', doc, L('当前没有待审的规则更新建议。', 'No pending rule update proposals for this project.'));
-    }
-    return classDiv(
-      h,
-      'ag-pm-doc-list',
-      doc,
-      ...proposals.map((prop) => {
-        const pid = trimText(prop?.proposalId || prop?.id);
-        const cid = trimText(prop?.cid || prop?.cascadeId);
-        const target = trimText(prop?.target || prop?.relPath) || 'AGENTS.md';
-        const why = trimText(prop?.why || prop?.reason) || L('待确认规则更新建议', 'Pending rule update proposal');
-        const diff = trimText(prop?.diff || prop?.patch);
-        return h(
-          'div',
-          { doc, className: 'ag-pm-doc-card', 'data-ag-pd-proposal': pid },
-          classDiv(
-            h,
-            'ag-pm-doc-card-hdr',
-            doc,
-            classSpan(h, 'ag-pm-doc-card-title', doc, why),
-            classSpan(h, 'ag-pm-doc-chip', doc, target)
-          ),
-          diff && h(
-            'details',
-            { doc, className: 'ag-pm-doc-diff' },
-            h('summary', { doc }, L('查看改动内容', 'Inspect proposed change')),
-            h('pre', { doc, className: 'ag-pm-doc-pre' }, diff)
-          ),
-          classDiv(
-            h,
-            'ag-pm-doc-card-actions',
-            doc,
-            actionButton(h, {
-              doc, className: UI_PRIMARY_BTN, 'data-ag-pd-proposal-apply': pid, disabled: st.busy,
-              onclick: () => handleProposal(st, pid, cid, true),
-            }, L('采纳', 'Apply')),
-            actionButton(h, {
-              doc, className: UI_SECONDARY_BTN, 'data-ag-pd-proposal-dismiss': pid, disabled: st.busy,
-              onclick: () => handleProposal(st, pid, cid, false),
-            }, L('忽略', 'Dismiss'))
-          )
-        );
-      })
-    );
-  }
-
   function renderLocksBody(st, doc) {
     const locks = st.guidelines?.deterministicLocks || null;
     if (!locks?.present) {
@@ -414,7 +338,7 @@ export function createProjectDocModal({ rtState, L, closeProjectsModal, showProj
     const showMemoryBar = st.mode === 'doc' && isMemoryRelPath(st.relPath);
     const topic = st.mode === 'doc' ? topicFromRelPath(st.relPath) : '';
     const topicNotes = topic
-      ? asList(st.guidelines?.recentNotes).filter((n) => lowerText(n?.topic) === lowerText(topic) && trimText(n?.noteId || n?.id))
+      ? asList(st.guidelines?.memoryNotes).filter((n) => lowerText(n?.topic) === lowerText(topic) && trimText(n?.noteId || n?.id))
       : [];
     const lines = st.content ? st.content.split('\n').length : 0;
     return classDiv(
@@ -473,11 +397,9 @@ export function createProjectDocModal({ rtState, L, closeProjectsModal, showProj
     const doc = modalHost.ownerDocument || document;
     const isEditor = st.mode === 'agents' || st.mode === 'doc';
     const dirty = isEditor && st.content !== st.initialContent;
-    const title = st.mode === 'proposals'
-      ? L('待审规则建议', 'Pending rule proposals')
-      : st.mode === 'locks'
-        ? L('确定性锁（只读）', 'Deterministic locks (read-only)')
-        : st.title || st.relPath || 'AGENTS.md';
+    const title = st.mode === 'locks'
+      ? L('确定性锁（只读）', 'Deterministic locks (read-only)')
+      : st.title || st.relPath || 'AGENTS.md';
     const revealPath = st.mode === 'locks' ? st.guidelines?.deterministicLocks?.locksFile : st.absPath;
 
     setChildren(
@@ -512,11 +434,9 @@ export function createProjectDocModal({ rtState, L, closeProjectsModal, showProj
         ),
         st.loading
           ? classDiv(h, 'ag-pm-doc-empty', doc, L('正在读取…', 'Loading…'))
-          : st.mode === 'proposals'
-            ? renderProposalsBody(st, doc)
-            : st.mode === 'locks'
-              ? renderLocksBody(st, doc)
-              : st.mode === 'curation' ? renderCuration(st) : renderEditorBody(st, doc),
+          : st.mode === 'locks'
+            ? renderLocksBody(st, doc)
+            : st.mode === 'curation' ? renderCuration(st) : renderEditorBody(st, doc),
         st.error && classDiv(
           h,
           'ag-pm-error ag-pm-doc-error',
@@ -566,6 +486,7 @@ export function createProjectDocModal({ rtState, L, closeProjectsModal, showProj
   function open(project, target = null, onUpdated = null) {
     if (!project?.dirPath) return;
     const mode = target?.kind || 'agents';
+    if (!['agents', 'doc', 'curation', 'locks'].includes(mode)) return;
     const relPath = mode === 'agents' ? 'AGENTS.md' : trimText(target?.relPath);
     const st = {
       kind: 'projectDoc',

@@ -66,7 +66,6 @@ export function createStudioSettingsRuntime({
     fxPreviewSelectedByModel: buildDefaultPreviewSelectionMap(studioPrefs?.get?.()?.defaultTierByFamily),
     fxPreviewOrchOn: true, gitWorkflowStatus: null, gitWorkflowLoading: false, codexStatus: null, codexLoading: false,
     remoteStatus: null, remoteLoading: false, remotePairing: null, remoteDiagnostics: null, remoteDraft: null, remotePairRole: 'observe', remotePairTtl: 120,
-    guidelinesData: null, guidelinesLoading: false, guidelinesBusy: false,
   };
 
   const isZh = () => isZhUi();

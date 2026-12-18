@@ -537,12 +537,6 @@ html[data-ag-projects-open="true"] body button[data-testid="toggle-aux-sidebar"]
   border: 1px solid rgb(128 128 124 / 20%); background: rgb(128 128 124 / 5%);
 }
 #ag-claude-project-modal .ag-pm-doc-card-hdr { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
-#ag-claude-project-modal .ag-pm-doc-card-title { font-size: 13px; font-weight: 600; flex: 1 1 auto; }
-#ag-claude-project-modal .ag-pm-doc-diff summary { cursor: pointer; font-size: 12px; color: var(--agy-secondary); }
-#ag-claude-project-modal .ag-pm-doc-pre {
-  margin: 6px 0 0; padding: 8px 10px; border-radius: 8px; font-size: 11.5px; line-height: 1.45;
-  white-space: pre-wrap; word-break: break-word; background: rgb(128 128 124 / 8%);
-}
 #ag-claude-project-modal .ag-pm-doc-card-actions { display: flex; gap: 8px; }
 #ag-claude-project-modal .ag-pm-doc-locks { display: flex; flex-direction: column; gap: 10px; }
 #ag-claude-project-modal .ag-pm-doc-counts { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -564,10 +558,6 @@ html[data-ag-projects-open="true"] body button[data-testid="toggle-aux-sidebar"]
 #ag-claude-projects-view :is(.ag-pd-chip, .ag-pd-chat-usage)[hidden],
 #ag-claude-projects-view .ag-pd-chat-usage:empty { display: none; }
 #ag-claude-projects-view .ag-pd-chat-usage { padding: 1px 6px; font-size: 11px; }
-#ag-claude-projects-view .ag-pd-docs .ag-pd-pending {
-  color: var(--agy-ctx-warn); background: rgb(219 146 29 / 14%); font-size: 12px; text-align: start;
-}
-#ag-claude-projects-view .ag-pd-docs .ag-pd-pending:hover { background: rgb(219 146 29 / 22%); }
 #ag-claude-projects-view :is(.ag-pd-header, .ag-pd-tools, .ag-pd-composer-foot, .ag-pd-controls,
   .ag-pd-filters, .ag-pd-chat-row) {
   display: flex; align-items: center; gap: 8px; min-width: 0;

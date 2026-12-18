@@ -137,12 +137,3 @@ export async function copyTextToClipboard(text) {
 }
 
 export const rpcReady = () => desktopRpc.isAvailable();
-
-export function callGuidelinesRpc(method, payload = {}, opts = { timeoutMs: 6000 }) {
-  const fn = desktopRpc?.studio?.guidelines?.[method];
-  if (isCallable(fn)) return fn(payload, opts);
-  if (isCallable(desktopRpc?.call) && desktopRpc.isAvailable?.()) {
-    return desktopRpc.call(`studio.guidelines.${method}`, payload, opts);
-  }
-  return Promise.resolve({ ok: false, error: 'rpc_unavailable' });
-}

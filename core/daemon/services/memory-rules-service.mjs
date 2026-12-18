@@ -2,7 +2,6 @@
  * Unified Daemon Memory, Session Anchors, Milestone Handoff & 3-Layer Rules Service
  * (`core/daemon/services/memory-rules-service.mjs` — pure L2 daemon, zero `studio/plugin/**` imports).
  */
-import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -14,7 +13,7 @@ import { findMountedMemoryIndexRule } from './project-doc-service.mjs';
 import { ANTIGRAVITY_BRAIN_DIR, HOME, STATE_DIR } from '../../shared/state-paths.mjs';
 import { SAFE_CID_RE, getSafeCid, sha1Short } from '../../shared/cid.mjs';
 import { readJsonl, readJsonSafe, writeAtomicUtf8, writeJsonAtomic } from '../../shared/fs-atomic.mjs';
-import { getRealPathPreserveCase, normalizePolicyKey, normTrackedKey, resolveCommonGitDir } from '../../shared/git-paths.mjs';
+import { getRealPathPreserveCase, normalizePolicyKey, resolveCommonGitDir } from '../../shared/git-paths.mjs';
 import { withReadOnlyDb } from '../../shared/sqlite.mjs';
 import { readTranscriptSnapshot, transcriptPaths } from '../stores/transcript-store.mjs';
 import { loadConversationWorktreeMap } from '../worktrees.mjs';
@@ -31,8 +30,6 @@ const ANCHORS_REQUIRED_FILES = [
 ];
 const ANCHORS_PLUGIN_FILES = [...ANCHORS_REQUIRED_FILES, 'rules/AGENTS.md', 'skills/anchors/SKILL.md'];
 const ANCHORS_EXECUTABLE_FILES = new Set(['hooks/anchor-guard.mjs', 'mcp/anchors-mcp-server.mjs']);
-const PROPOSAL_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-const RULE_SLUG_RE = /^\.agents\/rules\/([A-Za-z0-9][A-Za-z0-9._-]{0,63})\.md$/;
 const TOPIC_SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const LOOPBACK_LS_RE = /^(?:127\.0\.0\.1|localhost):\d+$/i;
 const ORCHESTRATOR_MODEL_RE = /^(?:orchestrator(?:\s*\(([^)]+)\))?|gemini-pro-coordinator|gemini-pro-orchestrator(?:-(.+))?)$/i;
@@ -107,7 +104,7 @@ function resolvePaths(opts = {}) {
     pluginDataDir: path.resolve(opts.pluginDataDir || path.join(antigravityDir, 'plugin_data', ANCHORS_PLUGIN_NAME)),
     prefsFile: opts.prefsFile || opts.studioPrefsFile || path.join(stateDir, 'studio-prefs.json'),
     policyFile: opts.policyFile || path.join(stateDir, 'git-workflow-policy.json'),
-    proposalsFile: path.join(stateDir, 'rule-proposals.jsonl'), journalFile: path.join(stateDir, 'memory-journal.jsonl'), snapshotsDir: path.join(stateDir, 'rule-snapshots'),
+    journalFile: path.join(stateDir, 'memory-journal.jsonl'),
   };
 }
 function resolveMainRepoRoot(rawRepoRoot, cid = '', stateDir = '') {
@@ -124,17 +121,8 @@ function resolveMainRepoRoot(rawRepoRoot, cid = '', stateDir = '') {
     return roots?.mainRoot || roots?.topLevel || getRealPathPreserveCase(dir);
   } catch { return path.resolve(candidate); }
 }
-const repoKeyOf = (rawPath, cid = '', stateDir = '') => { const r = resolveMainRepoRoot(rawPath, cid, stateDir); return r ? normalizePolicyKey(r) : ''; };
+const repoKeyOf = (rawPath) => { const r = resolveMainRepoRoot(rawPath); return r ? normalizePolicyKey(r) : ''; };
 const writeJsonl = (filePath, records) => { const body = records.map((r) => JSON.stringify(r)).join('\n'); writeAtomicUtf8(filePath, body ? `${body}\n` : ''); };
-const proposalIdOf = (rec, idx = 0) => String(rec?.proposalId || rec?.id || '').trim() || `prop-${sha1Short(`${rec?.cid || ''}|${rec?.target || ''}|${rec?.diff || ''}|${idx}`)}`;
-function normalizeProposal(rec, idx = 0) {
-  const proposalId = proposalIdOf(rec, idx), ts = parseTsMs(rec.createdAt ?? rec.ts);
-  const target = String(rec.target || '').trim(), diff = String(rec.diff || ''), why = String(rec.why || rec.reason || '').trim();
-  return {
-    ...rec, id: proposalId, proposalId, cid: String(rec.cid || '').trim(), repoRoot: String(rec.repoRoot || rec.mainRoot || rec.cwd || '').trim(),
-    target, diff, why, status: String(rec.status || 'pending').trim(), ts, createdAt: rec.createdAt ?? ts, verbatimQuote: String(rec.verbatimQuote || (why ? `${target}: ${why}` : diff)).slice(0, 280),
-  };
-}
 function normalizeMemoryNote(rec, mainRoot = '', idx = 0) {
   const noteId = String(rec?.noteId || rec?.id || '').trim() || `note-${sha1Short(`${rec?.cid || ''}|${rec?.topic || ''}|${idx}`)}`, topic = String(rec?.topic || '').trim();
   const relPath = String(rec?.relPath || (topic ? `.agents/memory/${topic}.md` : '.agents/memory/MEMORY.md')).trim();
@@ -259,23 +247,12 @@ function readSessionAnchors(cid, paths) {
 }
 
 export function getAnchorsStatus(payload = {}, opts = {}) {
-  const paths = resolvePaths(opts), nowMs = resolveNow(opts), cid = getSafeCid(payload.cascadeId || payload.cid);
-  const mainRoot = resolveMainRepoRoot(payload.repoRoot, cid, paths.stateDir), mainKey = mainRoot ? normalizePolicyKey(mainRoot) : '';
+  const paths = resolvePaths(opts), cid = getSafeCid(payload.cascadeId || payload.cid);
+  const mainRoot = resolveMainRepoRoot(payload.repoRoot, cid, paths.stateDir);
   const compactionCount = cid ? readCompactionCount(cid, paths) : 0;
-  const pendingProposals = readJsonl(paths.proposalsFile).map((rec, idx) => normalizeProposal(rec, idx))
-    .filter((p) => p.status === 'pending' && (p.ts <= 0 || nowMs - p.ts <= PROPOSAL_TTL_MS) && ((cid && p.cid === cid) || (mainKey && repoKeyOf(p.repoRoot) === mainKey)));
-  let recentMemoryNote = null;
-  if (cid) {
-    const notes = activeMemoryNotes(readJsonl(paths.journalFile));
-    for (let i = 0; i < notes.length; i += 1) {
-      const norm = normalizeMemoryNote(notes[i], mainRoot, i);
-      if (!norm.undone && norm.cid === cid) { recentMemoryNote = norm; break; }
-    }
-  }
   return {
     ok: true, pluginInstalled: isAnchorsPluginInstalled(opts), cid, cascadeId: cid, repoRoot: mainRoot, compactionCount, handoffRecommended: compactionCount >= 3,
-    pendingCount: pendingProposals.length, proposals: pendingProposals, pendingProposals, recentMemoryNote,
-    sessionAnchors: cid ? readSessionAnchors(cid, paths) : [], tokenBudget: { usedTokens: 0, maxTokens: 400 },
+    sessionAnchors: cid ? readSessionAnchors(cid, paths) : [],
   };
 }
 
@@ -396,7 +373,7 @@ function inspectGitPolicy(mainRoot, policyFile) {
 }
 
 export function getWorkingGuidelines(payload = {}, opts = {}) {
-  const paths = resolvePaths(opts), nowMs = resolveNow(opts);
+  const paths = resolvePaths(opts);
   const cid = getSafeCid(payload.cascadeId || payload.cid);
   const mainRoot = resolveMainRepoRoot(payload.repoRoot, cid, paths.stateDir);
   const mainKey = mainRoot ? normalizePolicyKey(mainRoot) : '';
@@ -438,126 +415,32 @@ export function getWorkingGuidelines(payload = {}, opts = {}) {
   }
   const topicCount = topics.length;
 
-  const pendingProposals = readJsonl(paths.proposalsFile).map((rec, idx) => normalizeProposal(rec, idx))
-    .filter((p) => p.status === 'pending' && (p.ts <= 0 || nowMs - p.ts <= PROPOSAL_TTL_MS) && (!mainKey || repoKeyOf(p.repoRoot) === mainKey));
   const memoryIndexRuleRel = findMountedMemoryIndexRule(mainRoot);
   const memoryIndexMounted = Boolean(memoryIndexRuleRel);
   const memoryNotes = activeMemoryNotes(readJsonl(paths.journalFile)).map((rec, idx) => normalizeMemoryNote(rec, mainRoot, idx))
     .filter((n) => !n.undone && (!mainKey || !n.repoRoot || normalizePolicyKey(n.repoRoot) === mainKey)).slice(0, 20)
     .map(note => ({ ...note, createdAt: Number(note.createdAt) || note.ts || 0 }));
   const anchorCuration = mainRoot ? getAnchorCurationSummary(mainRoot, opts) : null;
-  const rootAgents = { layer: 1, kind: 'root_agents', label: 'AGENTS.md', relPath: 'AGENTS.md', path: agentsPath, exists: agentsExists, lineCount: agentsLines, count: agentsLines };
+  const rootAgents = { layer: 1, kind: 'root_agents', label: 'AGENTS.md', relPath: 'AGENTS.md', path: agentsPath, exists: agentsExists, lineCount: agentsLines };
   const memory = {
-    layer: 3, kind: 'memory', label: '.agents/memory/MEMORY.md', path: indexPath, indexPath,
-    exists: indexExists || topicCount > 0, indexExists, topicCount, count: topicCount, topics, recentNotes: memoryNotes,
-    indexMounted: memoryIndexMounted, indexRuleRel: memoryIndexRuleRel,
+    layer: 3, kind: 'memory', label: '.agents/memory/MEMORY.md', indexPath,
+    exists: indexExists || topicCount > 0, indexExists, topicCount, topics,
   };
   return {
     ok: true, scope: payload.scope === 'global' ? 'global' : 'project', repoRoot: mainRoot, projectName: mainRoot ? path.basename(mainRoot) : '',
-    fastIoRulesEnabled: prefs.fastIoRulesEnabled !== false, rootAgents, onDemandRules: rules, rules, memory,
+    fastIoRulesEnabled: prefs.fastIoRulesEnabled !== false, rootAgents, onDemandRules: rules, memory, memoryNotes,
     memoryIndexMounted, memoryIndexRuleRel,
-    sources: [{ kind: 'global_agents', label: '~/.gemini/AGENTS.md', path: globalAgentsPath, scope: 'global', exists: globalExists, lineCount: globalLines, count: globalLines }, ...(mainRoot ? [rootAgents, ...rules, memory] : [])],
+    sources: [{ kind: 'global_agents', label: '~/.gemini/AGENTS.md', path: globalAgentsPath, scope: 'global', exists: globalExists, lineCount: globalLines }, ...(mainRoot ? [rootAgents, ...rules, memory] : [])],
     deterministicLocks: inspectLocksSummary(mainRoot), gitProtection: inspectGitPolicy(mainRoot, paths.policyFile),
-    pendingProposals, memoryNotes, recentNotes: memoryNotes,
     ...(anchorCuration && { anchorCuration }),
   };
-}
-
-const validateRuleTarget = (rawTarget) => {
-  const norm = String(rawTarget || '').trim().replace(/\\/g, '/');
-  if (!norm || norm.includes('..') || norm.startsWith('/') || norm.includes('\0')) return '';
-  return norm === 'AGENTS.md' || norm === 'GEMINI.md' || RULE_SLUG_RE.test(norm) ? norm : '';
-};
-
-function formatRuleDiffWithWhyPin(rawDiff, cleanWhy, yyyyMmDd, cid) {
-  const rawLines = String(rawDiff || '').replace(/\r\n/g, '\n').trim().split('\n');
-  const isUnified = rawLines.some((l) => /^@@\s/.test(l)) || (rawLines.some((l) => /^---\s/.test(l)) && rawLines.some((l) => /^\+\+\+\s/.test(l)));
-  const contentLines = [];
-  for (const line of rawLines) {
-    if (/^(?:---\s+\S|\+\+\+\s+\S|@@\s)/.test(line)) continue;
-    if (isUnified) { if (!line.startsWith('-')) contentLines.push(line.startsWith('+') ? line.slice(1) : line); }
-    else contentLines.push(/^\+\s*[-*+\d#]/.test(line) ? line.replace(/^\+\s?/, '') : line);
-  }
-  const tag = ` <!-- why: ${yyyyMmDd}${cid ? ` cid:${cid.slice(0, 8)}` : ''} ${cleanWhy} -->`;
-  const hasBullets = contentLines.some((l) => /^\s*(?:[-*+]|\d+\.)\s+\S/.test(l));
-  let inFrontmatter = false, inFence = false;
-  return contentLines.map((line, idx) => {
-    const t = line.trim();
-    if (idx === 0 && t === '---') { inFrontmatter = true; return line; }
-    if (inFrontmatter) { if (t === '---') inFrontmatter = false; return line; }
-    if (/^(?:`{3,}|~{3,})/.test(t)) { inFence = !inFence; return line; }
-    if (inFence || !t || /^\s*#/.test(line) || /<!--\s*why:/i.test(line)) return line;
-    return (hasBullets ? /^\s*(?:[-*+]|\d+\.)\s+\S/.test(line) : true) ? `${line}${tag}` : line;
-  }).join('\n').trim();
-}
-
-export function saveWorkingGuideline(payload = {}, opts = {}) {
-  const paths = resolvePaths(opts), nowMs = resolveNow(opts), records = readJsonl(paths.proposalsFile);
-  const reqId = String(payload.proposalId || payload.id || '').trim();
-  const matchIdx = reqId ? records.findIndex((r, i) => proposalIdOf(r, i) === reqId) : -1;
-  const rec = matchIdx >= 0 ? records[matchIdx] : null;
-  if (reqId && !rec && !payload.target) return { ok: false, error: 'proposal_not_found' };
-  if (rec && rec.status === 'applied') return { ok: false, error: 'proposal_already_applied' };
-
-  const target = validateRuleTarget(rec?.target || payload.target);
-  if (!target) return { ok: false, error: 'invalid_rule_target' };
-  const rawDiff = String(rec?.diff ?? payload.diff ?? '').trim();
-  if (!rawDiff) return { ok: false, error: 'empty_rule_diff' };
-  const cid = getSafeCid(rec?.cid || payload.cascadeId || payload.cid);
-  const mainRoot = resolveMainRepoRoot(payload.repoRoot || rec?.repoRoot || rec?.mainRoot || rec?.cwd, cid, paths.stateDir);
-  if (!mainRoot || !fs.existsSync(mainRoot)) return { ok: false, error: 'missing_repo_root' };
-
-  const targetAbs = path.join(mainRoot, ...target.split('/'));
-  try {
-    const args = ['-C', mainRoot, 'ls-files', '-z', '--', 'AGENTS.md', 'GEMINI.md', '.agents/rules'];
-    const output = execFileSync('git', args, {
-      windowsHide: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 1500,
-    });
-    const tracked = new Set(output.split('\0').filter(Boolean).map(normTrackedKey));
-    if (tracked.has(normTrackedKey(target))) {
-      return { ok: false, error: 'tracked_rule_target_forbidden', target, repoRoot: mainRoot };
-    }
-  } catch {
-    if (fs.existsSync(path.join(mainRoot, '.git'))) {
-      return { ok: false, error: 'governance_index_unavailable', target, repoRoot: mainRoot };
-    }
-  }
-  if (fs.lstatSync(targetAbs, { throwIfNoEntry: false })?.isSymbolicLink()) return { ok: false, error: 'symlink_target_forbidden' };
-  const proposalId = reqId || `prop-${sha1Short(`${nowMs}|${target}|${rawDiff}`)}`;
-  const snapFile = path.join(paths.snapshotsDir, `${proposalId.replace(/[^A-Za-z0-9._-]/g, '_')}.json`);
-  const existed = fs.existsSync(targetAbs), prevContent = existed ? fs.readFileSync(targetAbs, 'utf8') : '';
-  writeJsonAtomic(snapFile, { proposalId, target, targetAbs, repoRoot: mainRoot, existed, prevContent, createdAt: nowMs });
-
-  const cleanWhy = sanitizeText(rec?.why || rec?.reason || payload.why || 'user-approved rule', 140).replace(/-->/g, '').replace(/\s+/g, ' ');
-  const formatted = formatRuleDiffWithWhyPin(rawDiff, cleanWhy, new Date(nowMs).toISOString().slice(0, 10), cid);
-  const nextContent = !existed && target.startsWith('.agents/rules/') && !formatted.startsWith('---\n')
-    ? `---\ntrigger: model_decision\ndescription: ${cleanWhy.replace(/"/g, "'")}\n---\n\n${formatted}\n`
-    : !existed ? `${formatted}\n` : `${prevContent && !prevContent.endsWith('\n') ? `${prevContent}\n` : prevContent}${formatted}\n`;
-  writeAtomicUtf8(targetAbs, nextContent);
-
-  if (matchIdx >= 0) records[matchIdx] = { ...records[matchIdx], id: proposalId, proposalId, status: 'applied', appliedAt: nowMs };
-  else records.push({ id: proposalId, proposalId, cid, repoRoot: mainRoot, target, diff: rawDiff, why: cleanWhy, status: 'applied', createdAt: nowMs, appliedAt: nowMs });
-  writeJsonl(paths.proposalsFile, records);
-  return { ok: true, proposalId, target, targetAbs, repoRoot: mainRoot, status: 'applied' };
-}
-
-export function dismissWorkingGuideline(payload = {}, opts = {}) {
-  const paths = resolvePaths(opts), nowMs = resolveNow(opts);
-  const proposalId = String(payload.proposalId || payload.id || '').trim();
-  if (!proposalId) return { ok: false, error: 'missing_proposal_id' };
-  const records = readJsonl(paths.proposalsFile);
-  let matched = false;
-  for (let i = 0; i < records.length; i += 1) {
-    if (proposalIdOf(records[i], i) === proposalId) { records[i] = { ...records[i], status: 'dismissed', dismissedAt: nowMs }; matched = true; }
-  }
-  if (matched) writeJsonl(paths.proposalsFile, records);
-  return { ok: true, proposalId, matched, status: 'dismissed' };
 }
 
 export function undoWorkingGuideline(payload = {}, opts = {}) {
   const paths = resolvePaths(opts), nowMs = resolveNow(opts);
   const noteId = String(payload.noteId || '').trim();
-  if (noteId) return withMemoryLock(paths, () => {
+  if (!noteId) return { ok: false, error: 'missing_undo_id' };
+  return withMemoryLock(paths, () => {
     const notes = readJsonl(paths.journalFile);
     const key = repoKeyOf(payload.repoRoot);
     const idx = notes.findLastIndex((row, i) => (row.noteId || row.id || `note-${i}`) === noteId &&
@@ -576,22 +459,6 @@ export function undoWorkingGuideline(payload = {}, opts = {}) {
     writeJsonl(paths.journalFile, notes);
     return { ok: true, kind: 'memory_note', noteId, undone: true };
   });
-
-  const proposalId = String(payload.proposalId || payload.id || '').trim();
-  if (!proposalId) return { ok: false, error: 'missing_undo_id' };
-  const snap = readJsonSafe(path.join(paths.snapshotsDir, `${proposalId.replace(/[^A-Za-z0-9._-]/g, '_')}.json`), null);
-  if (!snap || !validateRuleTarget(snap.target) || !snap.targetAbs) return { ok: false, error: 'snapshot_not_found' };
-  if (fs.lstatSync(snap.targetAbs, { throwIfNoEntry: false })?.isSymbolicLink()) return { ok: false, error: 'symlink_target_forbidden' };
-  if (snap.existed) writeAtomicUtf8(snap.targetAbs, String(snap.prevContent ?? ''));
-  else fs.rmSync(snap.targetAbs, { force: true });
-
-  const records = readJsonl(paths.proposalsFile);
-  let matched = false;
-  for (let i = 0; i < records.length; i += 1) {
-    if (proposalIdOf(records[i], i) === proposalId) { records[i] = { ...records[i], status: 'undone', undoneAt: nowMs }; matched = true; }
-  }
-  if (matched) writeJsonl(paths.proposalsFile, records);
-  return { ok: true, kind: 'rule_proposal', proposalId, restored: true, status: 'undone' };
 }
 
 export async function handleAnchorsRpc(action, payload = {}, opts = {}) {
@@ -605,8 +472,6 @@ export async function handleAnchorsRpc(action, payload = {}, opts = {}) {
 }
 export async function handleWorkingGuidelinesRpc(action, payload = {}, opts = {}) {
   if (action === 'studio.guidelines.get') return getWorkingGuidelines(payload, opts);
-  if (action === 'studio.guidelines.save') return saveWorkingGuideline(payload, opts);
-  if (action === 'studio.guidelines.dismiss') return dismissWorkingGuideline(payload, opts);
   if (action === 'studio.guidelines.undo') return undoWorkingGuideline(payload, opts);
   return { ok: false, error: 'unknown_guidelines_action' };
 }

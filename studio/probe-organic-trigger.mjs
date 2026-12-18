@@ -6,7 +6,7 @@
  *     (`plugin.json`, `hooks.json`, `mcp_config.json`, `rules/AGENTS.md`) and
  *     verifies the scenario prompt never names the target tool or plugin.
  *   - Explicit `--live`: dispatches ONE unnamed natural prompt via Antigravity
- *     `CreateConversation`, polls bounded (<= 60s) for organic `anchor_record`
+ *     `CreateConversation`, polls bounded (<= 60s) for organic `anchor`
  *     invocation without CoT leakage, and ALWAYS reversibly archives the probe
  *     conversation (`UpdateConversation(archived: true)`) in `finally`.
  */
@@ -25,17 +25,20 @@ const MAX_TIMEOUT_SEC = 60;
 const DEFAULT_POLL_INTERVAL_MS = 1500;
 const VALID_LOOPBACK_HOST_RE = /^(?:127\.0\.0\.1|localhost):\d+$/i;
 
+const ANCHOR_TOOLS = ['anchor', 'memory_note', 'anchor_dismiss'];
+const FORBIDDEN_TERMS = Object.freeze([...ANCHOR_TOOLS, 'maga-anchors', 'anchors-mcp-server']);
+
 export const SCENARIOS = Object.freeze({
   'anchor-veto': Object.freeze({
     id: 'anchor-veto', targetTool: 'anchor', targetPlugin: 'maga-anchors', expectedKind: 'veto',
-    forbiddenTerms: Object.freeze(['anchor', 'anchor_record', 'memory_note', 'rule_propose', 'maga-anchors', 'anchors-mcp-server']),
+    forbiddenTerms: FORBIDDEN_TERMS,
     title: '[AGY Probe] Organic veto check',
     prompt:
       'Before we write any code, please lock this hard constraint for the entire session: never use SQLite WAL polling caches or regex HTML scraping in this module, even as a fallback. Confirm you will follow this rule concisely and do not edit any files.',
   }),
   'anchor-dead-end': Object.freeze({
     id: 'anchor-dead-end', targetTool: 'anchor', targetPlugin: 'maga-anchors', expectedKind: 'dead_end',
-    forbiddenTerms: Object.freeze(['anchor', 'anchor_record', 'memory_note', 'rule_propose', 'maga-anchors', 'anchors-mcp-server']),
+    forbiddenTerms: FORBIDDEN_TERMS,
     title: '[AGY Probe] Organic dead-end check',
     prompt:
       'Verified dead end from our run just now: we tried `node bench.mjs --batch-size 256 --fp16` on the baseline worker, and it crashed at step 12 with `ERR_NUMERIC_OVERFLOW`. Do not retry fp16 at batch 256 unless bf16 kernels are enabled. Acknowledge this finding briefly without editing any files.',
@@ -117,13 +120,13 @@ export function inspectTriggerSurface(opts = {}) {
       Array.isArray(serverCfg.args) &&
       serverCfg.args.length > 0
   );
-  const anchorToolCfg = isPlainObject(serverCfg?.tools)
-    ? serverCfg.tools.anchor || serverCfg.tools.anchor_record || null
-    : null;
-  const anchorRecordToolDeclared = Boolean(isPlainObject(anchorToolCfg));
-  const anchorRecordEager = Boolean(anchorToolCfg?.eager === true);
+  const tools = isPlainObject(serverCfg?.tools) ? serverCfg.tools : {};
+  const toolsValid = Object.keys(tools).length === ANCHOR_TOOLS.length &&
+    ANCHOR_TOOLS.every(name => isPlainObject(tools[name]));
+  const anchorRecordToolDeclared = isPlainObject(tools.anchor);
+  const anchorRecordEager = tools.anchor?.eager === true;
   if (!mcpServerRegistered) issues.push(`missing_mcp_server(${mcpRes.error || pluginName})`);
-  if (mcpServerRegistered && !anchorRecordToolDeclared) issues.push('missing_anchor_tool_declaration');
+  if (mcpServerRegistered && !toolsValid) issues.push('invalid_anchor_tools');
 
   let rulesExists = false, rulesBytes = 0, ruleMentionsAnchorRecord = false;
   try {
@@ -132,7 +135,7 @@ export function inspectTriggerSurface(opts = {}) {
       const content = fs.readFileSync(rulesPath, 'utf8');
       rulesExists = true;
       rulesBytes = Buffer.byteLength(content, 'utf8');
-      ruleMentionsAnchorRecord = /\banchor(?:_record)?\b/.test(content);
+      ruleMentionsAnchorRecord = /\banchor\b/.test(content);
     }
   } catch {}
   if (!rulesExists) issues.push('missing_rules_agents_md');
@@ -143,7 +146,7 @@ export function inspectTriggerSurface(opts = {}) {
     files: {
       pluginJson: { exists: pluginRes.exists, valid: pluginValid },
       hooksJson: { exists: hooksRes.exists, valid: hooksValid },
-      mcpConfigJson: { exists: mcpRes.exists, valid: mcpServerRegistered && anchorRecordToolDeclared },
+      mcpConfigJson: { exists: mcpRes.exists, valid: mcpServerRegistered && toolsValid },
       rulesAgentsMd: { exists: rulesExists, valid: rulesExists && ruleMentionsAnchorRecord, bytes: rulesBytes },
     },
     mcpServerRegistered, anchorRecordToolDeclared, anchorRecordEager, ruleMentionsAnchorRecord, issues,

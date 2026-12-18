@@ -107,6 +107,6 @@ defineLazyService(
 defineLazyService(['studio.fastIo.sync'], () => import('../../services/fast-io-service.mjs'), 'handleFastIoRpc');
 
 defineLazyService(
-  ['studio.guidelines.get', 'studio.guidelines.save', 'studio.guidelines.undo', 'studio.guidelines.dismiss'],
+  ['studio.guidelines.get', 'studio.guidelines.undo'],
   () => import('../../services/memory-rules-service.mjs'), 'handleWorkingGuidelinesRpc'
 );

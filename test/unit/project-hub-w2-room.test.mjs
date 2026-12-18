@@ -131,12 +131,11 @@ test('Rules card shows a clean preview and every scoped document, opens guidelin
     calls.push([name, payload]);
     if (name === 'studio.guidelines.get') return {
       ok: true, repoRoot: '/main', rootAgents: { exists: true, lineCount: 64 },
-      rules: [
+      onDemandRules: [
         { name: 'local-maintainer.md', lineCount: 12, description: 'Local workflow' },
         { name: 'ui-pure-dom.md', lineCount: 42 },
       ],
       memory: { topicCount: 2, topics: [{ name: 'dead-ends.md', lineCount: 5 }, { name: 'host-quirks.md', lineCount: 7 }] },
-      pendingProposals: [{}],
     };
     return { ok: true, instructions: '# Notes\n<!-- private\ncomment -->\n**Google Antigravity**\nUse __tests__.\n## Safety\nKeep `<img>` literal.\nFourth.' };
   };
@@ -160,11 +159,10 @@ test('Rules card shows a clean preview and every scoped document, opens guidelin
       'dead-ends.md5 行',
       'host-quirks.md7 行',
     ]);
-  assert.equal(find('.ag-pd-pending').textContent, '1 条待审规则建议 · 原地处理 →');
-  find('.ag-pd-pending').click();
+  assert.equal(find('.ag-pd-pending'), null);
   for (const row of card.querySelectorAll('.ag-pd-doc-row')) row.click();
   find('.ag-pd-rules-card button[aria-label="编辑项目文档"]').click();
-  assert.deepEqual(opened, Array(8).fill(local));
+  assert.deepEqual(opened, Array(7).fill(local));
   groups[0].open = false;
   now += 14999;
   render(project);
@@ -188,7 +186,7 @@ test('Rules card ignores late responses across re-entry and skips remote or miss
   render(remote);
   render(project);
   await settle();
-  first.resolve({ ok: true, rootAgents: { exists: true, lineCount: 42 }, pendingProposals: [{}] });
+  first.resolve({ ok: true, rootAgents: { exists: true, lineCount: 42 } });
   await settle();
   assert.deepEqual(calls, Array(2).fill(['studio.guidelines.get', { repoRoot: '/repo' }]));
   assert.equal(find('.ag-pd-rules-preview').textContent, '尚未配置，点击创建');

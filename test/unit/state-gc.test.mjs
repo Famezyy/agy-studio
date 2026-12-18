@@ -49,7 +49,6 @@ test('STATE_REGISTRY has unique names, existing owners, valid metadata, and zero
 
   const byName = new Map(STATE_REGISTRY.map((e) => [e.name, e]));
   assert.equal(byName.get('receipt-locks')?.status, 'active', 'receipt-locks is live in receipt-landing.mjs');
-  assert.equal(byName.get('rule-proposals.jsonl')?.status, 'active');
   assert.equal(byName.get('memory-journal.jsonl')?.status, 'active');
   assert.equal(byName.get('rule-snapshots')?.status, 'active');
   assert.equal(byName.has('ui-prefs.json'), false);
@@ -64,6 +63,7 @@ test('STATE_REGISTRY has unique names, existing owners, valid metadata, and zero
     'guard-fatigue-events.json',
     'learn-packs',
     'learn-state',
+    'rule-proposals.jsonl',
     'working-guidelines-prefs.json',
   ]) {
     assert.equal(byName.get(retiredName)?.status, 'retired', `${retiredName} must be retired in STATE_REGISTRY`);
@@ -102,6 +102,7 @@ test('archives retired entries reversibly into .archive/<YYYY-MM-DD>/ while leav
       'guard-fatigue-events.json',
       'learn-packs',
       'learn-state',
+      'rule-proposals.jsonl',
       'working-guidelines-prefs.json',
     ]);
     assert.deepEqual(res.errors, []);
@@ -304,16 +305,15 @@ test('two consecutive GC boots archive retired lineage/learn/guidelines entries,
     fs.writeFileSync(path.join(stateDir, 'learn-packs', 'pack-1.json'), '{"schema":1}', 'utf8');
     fs.writeFileSync(path.join(stateDir, 'working-guidelines-prefs.json'), '{"alwaysFollow":[]}', 'utf8');
 
-    // Seed active entries (rule-proposals.jsonl, memory-journal.jsonl, rule-snapshots/, base/, local-saves/, receipt-locks/)
+    const legacyQueue = '{"status":"pending"}\n';
+    fs.writeFileSync(path.join(stateDir, 'rule-proposals.jsonl'), legacyQueue, 'utf8');
+
+    // Seed active entries (memory-journal.jsonl, rule-snapshots/, base/, local-saves/, receipt-locks/)
     fs.writeFileSync(path.join(stateDir, 'ui-prefs.json'), '{"legacyUi":true}', 'utf8');
     fs.writeFileSync(path.join(stateDir, 'base', 'keep.txt'), 'base-ok', 'utf8');
     fs.writeFileSync(path.join(stateDir, 'local-saves', 'keep.txt'), 'saves-ok', 'utf8');
     fs.writeFileSync(path.join(stateDir, 'receipt-locks', 'keep.txt'), 'locks-ok', 'utf8');
-    fs.writeFileSync(
-      path.join(stateDir, 'rule-proposals.jsonl'),
-      `${JSON.stringify({ proposalId: 'prop-gc-1', cid: activeCid, target: 'AGENTS.md', diff: '+ - Keep clean', why: 'GC test', status: 'pending', createdAt: FIXED_NOW })}\n`,
-      'utf8'
-    );
+    fs.writeFileSync(path.join(stateDir, 'rule-snapshots', 'doc-memory-gc-1.json'), '{}');
     fs.writeFileSync(
       path.join(stateDir, 'memory-journal.jsonl'),
       `${JSON.stringify({ noteId: 'note-gc-1', cid: activeCid, topic: 'gc', text: 'Active memory journal survives GC', createdAt: FIXED_NOW })}\n`,
@@ -337,6 +337,7 @@ test('two consecutive GC boots archive retired lineage/learn/guidelines entries,
         'handoff-lineage.json',
         'lineage-v4',
         'learn-packs',
+        'rule-proposals.jsonl',
         'working-guidelines-prefs.json',
       ]
     );
@@ -351,7 +352,9 @@ test('two consecutive GC boots archive retired lineage/learn/guidelines entries,
     );
     assert.equal(fs.readFileSync(path.join(stateDir, '.archive', FIXED_DAY, 'lineage-charter', 'nested', 'note.txt'), 'utf8'), 'archived-reversibly');
 
-    assert.equal(fs.existsSync(path.join(stateDir, 'rule-proposals.jsonl')), true);
+    assert.equal(fs.existsSync(path.join(stateDir, 'rule-proposals.jsonl')), false);
+    assert.equal(fs.readFileSync(path.join(stateDir, '.archive', FIXED_DAY, 'rule-proposals.jsonl'), 'utf8'), legacyQueue);
+    assert.equal(fs.readFileSync(path.join(stateDir, 'rule-snapshots', 'doc-memory-gc-1.json'), 'utf8'), '{}');
     assert.equal(fs.existsSync(path.join(stateDir, 'memory-journal.jsonl')), true);
     assert.equal(fs.readFileSync(path.join(stateDir, 'ui-prefs.json'), 'utf8'), '{"legacyUi":true}');
     assert.equal(fs.readFileSync(path.join(stateDir, 'base', 'keep.txt'), 'utf8'), 'base-ok');
@@ -376,7 +379,7 @@ test('two consecutive GC boots archive retired lineage/learn/guidelines entries,
     assert.deepEqual(boot2.errors, []);
     assert.deepEqual(boot2Writes, []);
 
-    // (c) getAnchorsStatus reads active unified sessions/<cid>.md + rule-proposals.jsonl + memory-journal.jsonl cleanly
+    // (c) getAnchorsStatus reads active unified sessions/<cid>.md cleanly
     const status = getAnchorsStatus(
       { cascadeId: activeCid },
       { antigravityDir: rootDir, stateDir, brainDir, conversationsDir, pluginDataDir, now: FIXED_NOW }
@@ -384,8 +387,8 @@ test('two consecutive GC boots archive retired lineage/learn/guidelines entries,
     assert.equal(status.ok, true);
     assert.equal(status.cascadeId, activeCid);
     assert.equal(status.sessionAnchors.length, 1);
-    assert.equal(status.pendingCount, 1);
-    assert.equal(status.recentMemoryNote?.noteId, 'note-gc-1');
+    assert.equal('pendingCount' in status, false);
+    assert.equal('recentMemoryNote' in status, false);
 
     const archivedLegacyStatus = getAnchorsStatus(
       { cascadeId: legacyCid },

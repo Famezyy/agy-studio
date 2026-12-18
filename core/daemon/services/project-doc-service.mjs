@@ -10,6 +10,7 @@ import { STATE_DIR } from '../../shared/state-paths.mjs';
 import { writeAtomicUtf8, writeJsonAtomic } from '../../shared/fs-atomic.mjs';
 import { CASE_INSENSITIVE_FS, findGitRootsNoSpawn, isInsideDir } from '../../shared/git-paths.mjs';
 
+const MAX_DOC_SNAPSHOTS = 40;
 const MAX_DOC_BYTES = 64 * 1024;
 const ALLOWED_REL_RE = /^\.agents\/(rules|memory)\/([A-Za-z0-9][A-Za-z0-9._-]{0,63})\.md$/;
 const MEMORY_INDEX_RULE_REL = '.agents/rules/local-memory-index.md';
@@ -144,6 +145,25 @@ export function readProjectDoc(payload = {}) {
   };
 }
 
+function pruneDocSnapshots(dir) {
+  // Why-Pin also writes here. Only consider regular document snapshots.
+  try {
+    if (!fs.lstatSync(dir).isDirectory()) return;
+    const snapshots = fs.readdirSync(dir, { withFileTypes: true })
+      .filter(entry => entry.isFile() && entry.name.startsWith('doc-') && entry.name.endsWith('.json'));
+    if (snapshots.length <= MAX_DOC_SNAPSHOTS) return;
+    const dated = snapshots.map(({ name }) => {
+      const file = path.join(dir, name);
+      const timestamp = name.match(/-(\d+)\.json$/)?.[1];
+      return { file, time: timestamp ? Number(timestamp) : fs.statSync(file).mtimeMs };
+    });
+    dated.sort((a, b) => b.time - a.time || b.file.localeCompare(a.file));
+    for (const { file } of dated.slice(MAX_DOC_SNAPSHOTS)) {
+      try { fs.unlinkSync(file); } catch { /* Retry on the next save. */ }
+    }
+  } catch { /* Cleanup must not block a document save. */ }
+}
+
 export function saveProjectDoc(payload = {}, opts = {}) {
   const { mainRoot } = resolveMainAndCommon(payload.repoRoot || payload.dirPath);
   if (!mainRoot) return { ok: false, error: 'missing_repo_root' };
@@ -179,6 +199,7 @@ export function saveProjectDoc(payload = {}, opts = {}) {
     createdAt: nowMs,
   });
 
+  pruneDocSnapshots(snapshotsDir);
   writeAtomicUtf8(safe.absPath, normalized);
   return {
     ok: true,

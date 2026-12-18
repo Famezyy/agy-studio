@@ -151,9 +151,9 @@ test('AC3 AC5 usage sorts existing cards on arrival and hydrates local detail wi
     usage: payload => payload.projectGroups ? pending.promise : {
       ok: true, days: [{ date: '2025-01-01', output: 34200000 }], byChat: { root: { totalTokens: 34200000 } },
     },
-    guidelines: { ok: true, rootAgents: { exists: false }, memory: {
-      recentNotes: [{ relPath: '.agents/memory/legacy.md', text: 'Saved note' }],
-    } },
+    guidelines: { ok: true, rootAgents: { exists: false },
+      memoryNotes: [{ relPath: '.agents/memory/legacy.md', text: 'Saved note' }],
+    },
   });
   await settle();
   const cards = () => all('[data-terminal-id="local"] .ag-proj-card');
@@ -245,7 +245,7 @@ test('Guidelines scan supplies sorted memory files and rule descriptions to the 
   t.mock.method(fs, 'readFileSync', (file, opts) => files.get(file) ?? readFile(file, opts));
   const guidelines = getWorkingGuidelines({ repoRoot }, { stateDir, homeDir: stateDir });
   assert.equal(guidelines.memory.topicCount, 2);
-  assert.equal(guidelines.memory.count, 2);
+  assert.equal('count' in guidelines.memory, false);
   assert.deepEqual(guidelines.memory.topics, ['dead-ends.md', 'host-quirks.md'].map((name, i) => ({
     name, relPath: '.agents/memory/' + name, path: join(memory, name), lineCount: 3 - i,
   })));
@@ -269,24 +269,19 @@ test('Guidelines scan supplies sorted memory files and rule descriptions to the 
   assert.equal(requests('project.doc.read').at(-1)?.relPath, '.agents/rules/ui-pure-dom.md');
 });
 
-test('AC6 local actions reach native annotation store and in-place Project Doc Editor covers AGENTS.md, memory, proposals, locks & M2 mount', async t => {
+test('AC6 local actions reach native annotation store and in-place Project Doc Editor covers AGENTS.md, memory, locks & M2 mount', async t => {
   const calls = [];
   let mounted = false;
   let docHash = 'hash-v1';
   let docContent = '- [2026-12-18] Initial pitfall\n';
   let agentsBody = '# Repo Agents\n';
-  let proposals = [
-    { proposalId: 'prop-1', cid: 'c1', target: '.agents/rules/testing.md', why: 'Keep unit tests pure', diff: '+ - Keep unit tests pure.' },
-    { proposalId: 'prop-2', cid: 'c1', target: 'AGENTS.md', why: 'Short summaries', diff: '+ - Keep summaries short.' },
-  ];
   let recentNotes = [{ noteId: 'note-1', cid: 'c1', topic: 'quirks', relPath: '.agents/memory/quirks.md', text: 'Initial pitfall' }];
   const guidelines = () => ({
     ok: true, repoRoot: '/repo', projectName: 'MAGA', memoryIndexMounted: mounted, memoryIndexRuleRel: mounted ? '.agents/rules/local-memory-index.md' : '',
     rootAgents: { layer: 1, kind: 'root_agents', label: 'AGENTS.md', relPath: 'AGENTS.md', path: '/repo/AGENTS.md', exists: true, lineCount: 2 },
     onDemandRules: [],
-    memory: { layer: 3, kind: 'memory', indexPath: '/repo/.agents/memory/MEMORY.md', exists: true, indexExists: true, topicCount: 1, topics: [{ name: 'quirks.md', relPath: '.agents/memory/quirks.md', lineCount: 1 }], recentNotes: [...recentNotes] },
-    recentNotes: [...recentNotes],
-    pendingProposals: [...proposals],
+    memory: { layer: 3, kind: 'memory', indexPath: '/repo/.agents/memory/MEMORY.md', exists: true, indexExists: true, topicCount: 1, topics: [{ name: 'quirks.md', relPath: '.agents/memory/quirks.md', lineCount: 1 }] },
+    memoryNotes: [...recentNotes],
     deterministicLocks: { present: true, locksFile: '/repo/.agents/locks.json', lockedFilesCount: 1, paramLocksCount: 0, bannedPatternsCount: 0, items: [{ kind: 'file', label: 'config/prod.json', quote: 'Read only' }] },
   });
   const { click, find, window, requests } = launch(t, {
@@ -302,8 +297,6 @@ test('AC6 local actions reach native annotation store and in-place Project Doc E
         return { ok: true, repoRoot: '/repo', relPath: payload.relPath, absPath: '/repo/' + payload.relPath, exists: true, hash: docHash, lineCount: 2, bytes: docContent.length };
       }
       if (name === 'project.doc.mountMemoryIndex') { mounted = true; return { ok: true, mounted: true, memoryIndexMounted: true, relPath: '.agents/rules/local-memory-index.md' }; }
-      if (name === 'studio.guidelines.save') { proposals = proposals.filter(p => p.proposalId !== payload.proposalId); return { ok: true, status: 'applied' }; }
-      if (name === 'studio.guidelines.dismiss') { proposals = proposals.filter(p => p.proposalId !== payload.proposalId); return { ok: true, status: 'dismissed' }; }
       if (name === 'studio.guidelines.undo') { recentNotes = recentNotes.filter(n => n.noteId !== payload.noteId); return { ok: true, undone: true }; }
       if (name === 'host.file.reveal') return { ok: true };
     },
@@ -348,19 +341,9 @@ test('AC6 local actions reach native annotation store and in-place Project Doc E
   assert.equal(requests('project.doc.save').at(-1)?.baseHash, 'hash-v1');
   click('[data-ag-pm-close]');
 
-  // 3. Review pending proposals in-place (apply + dismiss)
-  click('[data-ag-pd-pending]');
-  await settle();
-  assert.ok(find('[data-ag-pd-proposal="prop-1"]'));
-  click('[data-ag-pd-proposal-apply="prop-1"]');
-  await settle();
-  assert.equal(requests('studio.guidelines.save').at(-1)?.proposalId, 'prop-1');
-  click('[data-ag-pd-proposal-dismiss="prop-2"]');
-  await settle();
-  assert.equal(requests('studio.guidelines.dismiss').at(-1)?.proposalId, 'prop-2');
-  click('[data-ag-pm-close]');
+  assert.equal(find('[data-ag-pd-pending]'), null);
 
-  // 4. Inspect read-only locks & reveal locks.json
+  // 3. Inspect read-only locks & reveal locks.json
   click('[data-ag-pd-doc=".agents/locks.json"]');
   await settle();
   const locksBox = find('[data-ag-pd-locks="present"]');

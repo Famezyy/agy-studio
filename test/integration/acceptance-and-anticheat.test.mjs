@@ -156,7 +156,7 @@ test('scratch-only artifact is artifact_only (never fresh_observed), idle doctor
   equal(doctorPulse.ok, true); ok(doctorPulse.warnings.some((w) => w.includes('unconfirmed_since_deploy')));
 });
 
-test('shadow-e2e handles empty-corpus, catches invalid rule-proposals traversal, stays read-only, and leaks zero CoT', async (t) => {
+test('shadow-e2e handles empty-corpus, checks all three tools and invalid memory topics, stays read-only, and leaks zero CoT', async (t) => {
   const emptyRes = await runShadowCorpusE2E({ emptyCorpus: true }); expectFields(emptyRes, { ok: true, mode: 'empty_corpus' });
   const root = makeTempDir(t, 'agy-p2-shadow-'), stateDir = join(root, 'anti-claude'), brainDir = join(root, 'brain');
   const pluginDataDir = join(root, 'plugin_data'); ensureDir(stateDir); ensureDir(join(pluginDataDir, 'maga-anchors', 'sessions'));
@@ -165,20 +165,21 @@ test('shadow-e2e handles empty-corpus, catches invalid rule-proposals traversal,
   const logDir = join(brainDir, cid, '.system_generated', 'logs'); ensureDir(logDir);
   const COT_SECRET = 'NEVER_LEAK_SHADOW_COT_999';
   fs.writeFileSync(join(logDir, 'transcript_full.jsonl'), `${JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', thinking: COT_SECRET, tool_calls: [{
-    id: 't1', name: 'mcp_maga-anchors_maga-anchors_anchor', args: { kind: 'veto', text: 'Keep clean' } }] })}\n`);
+    id: 't1', name: 'mcp_maga-anchors_maga-anchors_anchor', args: { kind: 'veto', text: 'Keep clean' } },
+    { id: 't2', name: 'memory_note' },
+    { id: 't3', name: 'call_mcp_tool', args: { ServerName: 'maga-anchors', ToolName: 'anchor_dismiss' } },
+    { id: 't4', name: 'mcp_other-server_anchor' },
+  ] })}\n`);
   writeJson(join(pluginDataDir, 'maga-anchors', '_adoption.json'), { toolName: 'anchor', calls: 1, sessions: 2, sessionIds: [cid] });
-  const proposalsPath = join(stateDir, 'rule-proposals.jsonl');
-  fs.writeFileSync(proposalsPath, `${JSON.stringify({ proposalId: 'bad-1', target: '../outside.md', status: 'pending', diff: '+ bad' })}\n`);
+  const journalPath = join(stateDir, 'memory-journal.jsonl');
+  writeJson(journalPath, { noteId: 'bad-1', topic: '../outside', text: 'Bad topic' });
   const broken = await runShadowCorpusE2E({ antigravityDir: root, stateDir, brainDir, pluginDataDir, sampleSessions: 5 });
-  equal(broken.ok, false); ok(broken.failures.some((f) => /rule_proposals/i.test(f)));
-  fs.writeFileSync(proposalsPath, `${JSON.stringify({ proposalId: 'prop-1', cid, target: '.agents/rules/ui.md', status: 'pending', diff: '+ - Pure DOM.',
-    why: 'No innerHTML' })}\n`);
-  fs.writeFileSync(join(stateDir, 'memory-journal.jsonl'), `${JSON.stringify({ noteId: 'note-1', cid, topic: 'ui', text: 'Use dom-kit helpers.',
-    undone: false })}\n`);
-  const beforeMtime = fs.statSync(proposalsPath).mtimeMs, outPath = join(root, 'scratch', 'shadow-out.json');
+  equal(broken.ok, false); ok(broken.failures.some((f) => /memory_journal_malformed_entry/.test(f)));
+  writeJson(journalPath, { noteId: 'note-1', cid, topic: 'ui', text: 'Use dom-kit helpers.', undone: false });
+  const beforeMtime = fs.statSync(journalPath).mtimeMs, outPath = join(root, 'scratch', 'shadow-out.json');
   const healthy = await runShadowCorpusE2E({ antigravityDir: root, stateDir, brainDir, pluginDataDir, sampleSessions: 5, outPath });
-  equal(healthy.ok, true); equal(healthy.checks.ruleProposals.count, 1); equal(healthy.checks.anchorsAdoption.totalToolCalls, 1);
-  equal(fs.statSync(proposalsPath).mtimeMs, beforeMtime); equal(fs.existsSync(outPath), true); equal(JSON.stringify(healthy).includes(COT_SECRET), false);
+  equal(healthy.ok, true); equal(healthy.checks.memoryJournal.count, 1); equal(healthy.checks.anchorsAdoption.totalToolCalls, 3);
+  equal(fs.statSync(journalPath).mtimeMs, beforeMtime); equal(fs.existsSync(outPath), true); equal(JSON.stringify(healthy).includes(COT_SECRET), false);
 });
 
 test('probe-organic-trigger dry-run validates prompt hygiene, trigger surface, and rejects disallowed live models', async (t) => {
@@ -198,6 +199,11 @@ test('probe-organic-trigger dry-run validates prompt hygiene, trigger surface, a
   equal(badModelPro.ok, false);
   const badModelOpus = await runOrganicTriggerProbe({ scenario: 'anchor-veto', live: true, model: 'claude-opus-5-5-high', pluginsDir });
   equal(badModelOpus.ok, false);
+  const configPath = join(pDir, 'mcp_config.json');
+  const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+  delete config.mcpServers['maga-anchors'].tools.anchor_dismiss;
+  writeJson(configPath, config);
+  deepEqual(inspectTriggerSurface({ pluginsDir }).issues, ['invalid_anchor_tools']);
 });
 
 test('Plan license permits execution and the reviewer prompt requests observable evidence', async (t) => {

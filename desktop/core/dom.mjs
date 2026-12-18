@@ -90,7 +90,6 @@ export const SEL_AG_LIVE_METRICS_TEXT = '#ag-live-metrics-text';
 export const SEL_AG_ORBIT_DOTS_AG_ELAPSED_TIMER = '.ag-orbit-dots, .ag-elapsed-timer';
 export const SEL_AGENT_INPUT_BOX = '[data-testid="agent-input-box"]';
 export const SEL_AGENT_RESPONSE = '[data-testid="agent-response"]';
-export const SEL_AGENTS_MEMORY_MEMORY_MD = '.agents/memory/MEMORY.md';
 export const SEL_AGY_COMPOSER_FOOTER = '.agy-composer-footer';
 export const SEL_AGY_COMPOSER_FOOTER_BUTTON_INPUT_CANCEL_BUTTON = '.agy-composer-footer button[data-testid="input-cancel-button"]';
 export const SEL_AUTOMATIONS_BUTTON = '[data-testid="automations-button"]';
@@ -224,7 +223,6 @@ export const UI_AGY_MS_ROW_DESC = 'agy-ms-row-desc';
 export const UI_AGY_MS_ROW_TEXT = 'agy-ms-row-text';
 export const UI_AGY_MS_ROW_TITLE = 'agy-ms-row-title';
 export const UI_AGY_MS_STATUS_LINE = 'agy-ms-status-line';
-export const UI_AGY_RULE_PROPOSAL_BAR = 'agy-rule-proposal-bar';
 export const UI_AGY_STEP_PLAN_BAR = 'agy-step-plan-bar';
 export const UI_AGY_WT_MENU = 'agy-wt-menu';
 export const OWN_ATTR = ATTR_MAGA_OWN;
@@ -240,7 +238,7 @@ export const OWN_HOST_IDS = new Set([
   UI_AGY_CODEX_LIVE_PILL,
   // Legacy Row-1 pill IDs retained temporarily in OWN_HOST_IDS for hot-reload cleanup window safety
   'agy-resume-pill', 'agy-opus-gate-pill', 'agy-opus-gate-menu', 'agy-auto-compact-pill', 'agy-anchors-pill',
-  'agy-anchors-menu', UI_AGY_RULE_PROPOSAL_BAR, UI_AGY_STEP_PLAN_BAR, 'agy-ov-usage-card',
+  'agy-anchors-menu', UI_AGY_STEP_PLAN_BAR, 'agy-ov-usage-card',
   'agy-conv-project-bar', 'agy-conv-project-menu', UI_AGY_WT_MENU,
   'agy-usage-tooltip', 'agy-studio-sidebar-entry', 'agy-maga-settings-drawer', 'agy-maga-settings-root',
   'agy-appearance-bg', 'agy-appearance-bg-img', 'agy-appearance-bg-scrim', UI_AG_CLAUDE_PROJECTS_NAV_BTN,

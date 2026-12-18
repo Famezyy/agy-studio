@@ -45,9 +45,8 @@ export const STATE_REGISTRY = Object.freeze([
   def('codex-telemetry.jsonl', 'file', 'core/shared/codex-core.mjs', 'codex-telemetry@1'),
   def('codex-review-receipts.jsonl', 'file', 'core/shared/codex-core.mjs', 'codex-review-receipts@1'),
   def('codex-tool-claims', 'dir', 'core/shared/codex-ipc.mjs', 'codex-tool-claims@1'),
-  def('rule-proposals.jsonl', 'file', 'core/daemon/services/memory-rules-service.mjs', 'rule-proposals@1'),
   def('memory-journal.jsonl', 'file', 'core/daemon/services/memory-rules-service.mjs', 'memory-journal@1'),
-  def('rule-snapshots', 'dir', 'core/daemon/services/memory-rules-service.mjs', 'rule-snapshots@1'),
+  def('rule-snapshots', 'dir', 'core/daemon/services/project-doc-service.mjs', 'rule-snapshots@1'),
 
   // Retired entries (reversibly archived into .archive/<YYYY-MM-DD>/ on daemon boot)
   def('opus-gate-state.json', 'file', 'core/daemon/services/opus-gate-service.mjs', 'opus-gate-state@legacy', 'retired'),
@@ -59,6 +58,7 @@ export const STATE_REGISTRY = Object.freeze([
   def('guard-fatigue-events.json', 'file', 'core/daemon/services/memory-rules-service.mjs', 'guard-fatigue-events@1', 'retired'),
   def('learn-packs', 'dir', 'core/daemon/services/memory-rules-service.mjs', 'learn-packs@1', 'retired'),
   def('learn-state', 'dir', 'core/daemon/services/memory-rules-service.mjs', 'learn-state@1', 'retired'),
+  def('rule-proposals.jsonl', 'file', 'core/daemon/services/memory-rules-service.mjs', 'rule-proposals@1', 'retired'),
   def('working-guidelines-prefs.json', 'file', 'core/daemon/services/memory-rules-service.mjs', 'working-guidelines-prefs@1', 'retired'),
 ]);
 

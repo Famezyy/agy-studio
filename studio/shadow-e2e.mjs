@@ -3,10 +3,9 @@
  * Read-Only Real-Corpus Shadow E2E Verifier (`npm run probe:shadow`).
  * Audits `~/.gemini/antigravity/` (or a hermetic `--empty-corpus` / custom dir)
  * without mutating `stateDir`, `brainDir`, `conversationsDir`, or `plugin_data`:
- *   1. `<stateDir>/rule-proposals.jsonl` JSONL schema & path-traversal sanity
- *   2. `<stateDir>/memory-journal.jsonl` JSONL schema sanity
- *   3. `maga-anchors` `plugin_data/maga-anchors/sessions/*.md` & JSON validity
- *   4. Zero-CoT organic adoption scan across recent transcripts (`parseTranscriptLine`)
+ *   1. `<stateDir>/memory-journal.jsonl` JSONL schema sanity
+ *   2. `maga-anchors` `plugin_data/maga-anchors/sessions/*.md` & JSON validity
+ *   3. Zero-CoT organic adoption scan across recent transcripts (`parseTranscriptLine`)
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -20,45 +19,19 @@ import { parseTranscriptLine, transcriptPaths } from '../core/shared/transcript.
 const DEFAULT_SAMPLE_SESSIONS = 30;
 const MAX_SAMPLE_SESSIONS = 100;
 const MAX_SESSIONS_MD_SAMPLE = 60;
-const VALID_RULE_TARGET_RE = /^(?:AGENTS\.md|GEMINI\.md|\.agents\/rules\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.md)$/;
-const VALID_PROPOSAL_STATUS = new Set(['pending', 'applied', 'dismissed', 'undone']);
 
 function isAnchorsToolCall(tc) {
   if (!isPlainObject(tc)) return false;
   const name = String(tc.name || '').trim();
   if (!name) return false;
-  if (/(?:^|[_:/-])(?:anchor|anchor_record|memory_note|rule_propose)$/i.test(name)) return true;
+  if (/^(?:default_api:)?(?:mcp_maga-anchors_(?:maga-anchors_)?)?(?:anchor|memory_note|anchor_dismiss)$/.test(name)) return true;
   if (name === 'call_mcp_tool') {
     const args = parseJsonObj(tc.args ?? tc.arguments);
     const server = String(args?.ServerName || args?.serverName || '').trim();
     const tool = String(args?.ToolName || args?.toolName || '').trim();
-    return server === 'maga-anchors' && /^(?:anchor|anchor_record|memory_note|rule_propose)$/.test(tool);
+    return server === 'maga-anchors' && /^(?:anchor|memory_note|anchor_dismiss)$/.test(tool);
   }
   return false;
-}
-
-function checkRuleProposals(stateDir) {
-  const filePath = path.join(stateDir, 'rule-proposals.jsonl'), failures = [], warnings = [];
-  if (!fs.existsSync(filePath)) return { present: false, ok: true, count: 0, pendingCount: 0, failures, warnings };
-  let count = 0, pendingCount = 0;
-  const lines = fs.readFileSync(filePath, 'utf8').split(/\r?\n/).filter((l) => l.trim());
-  for (let i = 0; i < lines.length; i += 1) {
-    let rec = null;
-    try { rec = JSON.parse(lines[i]); } catch { failures.push(`rule_proposals_invalid_json(line:${i + 1})`); continue; }
-    if (!isPlainObject(rec)) { failures.push(`rule_proposals_not_object(line:${i + 1})`); continue; }
-    count += 1;
-    const target = String(rec.target || '').trim().replace(/\\/g, '/');
-    const status = String(rec.status || 'pending').trim();
-    if (!VALID_RULE_TARGET_RE.test(target) || target.includes('..')) {
-      failures.push(`rule_proposals_invalid_target(line:${i + 1})`);
-    }
-    if (!VALID_PROPOSAL_STATUS.has(status)) {
-      failures.push(`rule_proposals_invalid_status(line:${i + 1}:${status.slice(0, 24)})`);
-    }
-    if (typeof rec.diff !== 'string' || !rec.diff.trim()) failures.push(`rule_proposals_empty_diff(line:${i + 1})`);
-    if (status === 'pending') pendingCount += 1;
-  }
-  return { present: true, ok: failures.length === 0, count, pendingCount, failures, warnings };
 }
 
 function checkMemoryJournal(stateDir) {
@@ -199,16 +172,16 @@ export function runShadowCorpusE2E(opts = {}) {
       pluginDataDir = path.resolve(opts.pluginDataDir || path.join(antigravityDir, 'plugin_data'));
     }
 
-    const ruleProposals = checkRuleProposals(stateDir), memoryJournal = checkMemoryJournal(stateDir);
+    const memoryJournal = checkMemoryJournal(stateDir);
     const sessions = checkSessionAnchorsMarkdown(pluginDataDir);
     const anchorsAdoption = checkAnchorsAdoption({ brainDir, sampleSessions });
-    const failures = [...ruleProposals.failures, ...memoryJournal.failures, ...sessions.failures, ...anchorsAdoption.failures];
-    const warnings = [...ruleProposals.warnings, ...memoryJournal.warnings, ...sessions.warnings, ...anchorsAdoption.warnings];
+    const failures = [...memoryJournal.failures, ...sessions.failures, ...anchorsAdoption.failures];
+    const warnings = [...memoryJournal.warnings, ...sessions.warnings, ...anchorsAdoption.warnings];
 
     const report = {
       ok: failures.length === 0, mode: emptyCorpus ? 'empty_corpus' : 'real_corpus',
       checkedAt: new Date(now).toISOString(),
-      checks: { ruleProposals, memoryJournal, sessions, anchorsAdoption },
+      checks: { memoryJournal, sessions, anchorsAdoption },
       failures, warnings,
     };
     if (outPath) {

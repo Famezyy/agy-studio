@@ -1,32 +1,18 @@
-/**
- * Compaction Generation (`G`), One-Click Continue-in-New-Chat Handoff,
- * and Pure-DOM Inline Rule-Proposal & Memory-Undo Chip (`desktop/modules/anchors-pill.mjs`).
- */
+/* Compaction generation and one-click handoff to a new chat. */
+import { copyTextToClipboard, createSignalEmitter, setBoundedMapEntry, rpcReady } from '../core/ui-helpers.mjs';
+import { createGenerationRpcGuard, createTimerBag, detectComposerWorkspaceRoot } from '../core/composer-dom.mjs';
 import {
-  callGuidelinesRpc, bindWindowEvent, copyTextToClipboard, createSignalEmitter, dispatchWindowCustomEvent,
-  mountComposerTopBar, setBoundedMapEntry, rpcReady,
-} from '../core/ui-helpers.mjs';
-import { createGenerationRpcGuard, createTimerBag, detectComposerWorkspaceRoot, getMainComposerBox, makeOwnEl } from '../core/composer-dom.mjs';
-import {
-  markOwn, setAttr, appendNode, elementById, newElement, readAttr, ATTR_AG_I18N_IGNORE, ATTR_NO_DRAG, ATTR_SIG,
-  EVENT_GUIDELINES_UPDATED, SEL_AGENTS_MEMORY_MEMORY_MD, UI_AGY_RULE_PROPOSAL_BAR, UI_AGY_STEP_PLAN_BAR,
-} from '../core/dom.mjs';
-import {
-  getActiveRouteCid, isComposerRunning, isHandoffBusy, isZhUi, L, asList, asText, hasDocument,
-  hasWindow, isCallable, trimText,
+  getActiveRouteCid, isComposerRunning, isHandoffBusy, isZhUi, L, asText, hasWindow, isCallable, trimText,
 } from '../core/env.mjs';
 import { desktopRpc } from '../../studio/shared/rpc-client.mjs';
 
 const DISMISS_KEY = 'agy_studio_handoff_dismissed_v1';
 const DISMISS_LIMIT = 64;
 
-export const RULE_PROPOSAL_BAR_ID = UI_AGY_RULE_PROPOSAL_BAR;
-
 export function createAnchorsPillRuntime({ desktop, studioPrefs, onStateChange } = {}) {
-  let disposed = false, prevCid = '', prevBusy = null, barEl = null, chipBusy = false, handoffInFlight = false;
+  let disposed = false, prevCid = '', prevBusy = null, handoffInFlight = false;
   const statusGuard = createGenerationRpcGuard({ maxSize: 64 });
   const timers = createTimerBag(() => disposed);
-  const dismissedChipKeys = new Set(), diffOpenByProposal = new Map();
 
   const dismissedHandoffByCid = new Map();
   try {
@@ -39,14 +25,7 @@ export function createAnchorsPillRuntime({ desktop, studioPrefs, onStateChange }
   const getCachedStatusData = (cid) => statusGuard.get(cid)?.data || null;
   const getBridge = () => desktop ?? globalThis.window?.__agyStudio;
   const isEnabled = () => (studioPrefs?.get?.()?.anchorsMode || 'semi') !== 'off';
-  const isMemoryEnabled = () => studioPrefs?.get?.()?.conversationMemoryEnabled !== false;
-  const shouldSyncStatus = () => isEnabled() || isMemoryEnabled();
-  let prevShouldSync = shouldSyncStatus();
-
-  const patchCachedStatusData = (cid, updater) => statusGuard.patch(cid, (prev) => {
-    const nextData = prev?.data ? updater(prev.data) : null;
-    return nextData ? { ...prev, data: nextData } : null;
-  });
+  let wasEnabled = isEnabled();
 
   function resolveHandoffContext(cid) {
     const b = isCallable(getBridge()?.resolveActiveConversationContext) ? getBridge().resolveActiveConversationContext(cid) : null;
@@ -61,7 +40,6 @@ export function createAnchorsPillRuntime({ desktop, studioPrefs, onStateChange }
   const computeSignalSig = (s) => !s ? '' : `${s.enabled ? 1 : 0}|${s.statusReady ? 1 : 0}|${s.cid}|${s.compactionCount}|${s.repoRoot}|${s.projectName}|${s.inFlight ? 1 : 0}|${s.recommended ? 1 : 0}|${s.dismissedGen || 0}`;
   const { emit: emitChange, syncSig } = createSignalEmitter({ isDisposed: () => disposed, computeSig: () => computeSignalSig(getSignal()), onStateChange });
 
-  const removeBar = () => { (barEl || (hasDocument() ? elementById(RULE_PROPOSAL_BAR_ID) : null))?.remove(); barEl = null; };
   const toast = (msg) => { if (msg) getBridge()?.showProjectsFloatingNotice?.(msg); };
 
   function fetchStatus(cid, force = false) {
@@ -71,89 +49,9 @@ export function createAnchorsPillRuntime({ desktop, studioPrefs, onStateChange }
     return desktopRpc.anchors.status.get({ cascadeId: cid, repoRoot: detectComposerWorkspaceRoot(cid) }).then((res) => {
       if (disposed || !statusGuard.isCurrent(cid, myGen)) return null;
       statusGuard.finish(cid, myGen, { ok: Boolean(res?.ok), data: res });
-      syncChipBar(getActiveRouteCid(), getMainComposerBox(), isZhUi());
       emitChange();
       return res;
     });
-  }
-
-  async function runChipAction(cid, repoRoot, fn) {
-    if (disposed || chipBusy) return;
-    chipBusy = true;
-    syncChipBar(getActiveRouteCid(), getMainComposerBox(), isZhUi());
-    try { await fn(); } finally {
-      chipBusy = false;
-      if (!disposed) { syncChipBar(getActiveRouteCid(), getMainComposerBox(), isZhUi()); dispatchWindowCustomEvent(EVENT_GUIDELINES_UPDATED, { cid, repoRoot }); }
-    }
-  }
-
-  function syncChipBar(cid, mainBox, isZh) {
-    if (disposed || !hasDocument() || !cid || !mainBox || !isMemoryEnabled()) { removeBar(); return false; }
-    const cached = getCachedStatusData(cid), repoRoot = cached?.repoRoot || resolveHandoffContext(cid).repoRoot || '';
-    const topProp = asList(cached?.pendingProposals).find((p) => {
-      const id = trimText(p?.proposalId || p?.id);
-      return Boolean(id && !dismissedChipKeys.has(`p:${cid}:${id}`));
-    }) || null;
-    const rawNote = !topProp && cached?.recentMemoryNote && typeof cached.recentMemoryNote === 'object' ? cached.recentMemoryNote : null;
-    const noteId = trimText(rawNote?.noteId || rawNote?.id);
-    const noteRel = String(rawNote?.relPath || (rawNote?.topic ? `.agents/memory/${rawNote.topic}.md` : '')).trim();
-    const noteKey = noteId || noteRel;
-    const activeNote = rawNote && noteKey && !dismissedChipKeys.has(`m:${cid}:${noteKey}`)
-      ? { noteId, relPath: noteRel || SEL_AGENTS_MEMORY_MEMORY_MD, text: trimText(rawNote.text), key: noteKey } : null;
-    if (!topProp && !activeNote) { removeBar(); return false; }
-    const bar = (barEl?.isConnected ? barEl : elementById(RULE_PROPOSAL_BAR_ID)) || newElement('div');
-    bar.id = RULE_PROPOSAL_BAR_ID; bar.className = UI_AGY_RULE_PROPOSAL_BAR;
-    markOwn(bar); setAttr(bar, 'role', 'region'); setAttr(bar, ATTR_AG_I18N_IGNORE, '1'); setAttr(bar, ATTR_NO_DRAG, '');
-    barEl = bar;
-    mountComposerTopBar(bar, mainBox, { stackBeforeId: UI_AGY_STEP_PLAN_BAR });
-    if (topProp) {
-      const proposalId = String(topProp.proposalId || topProp.id).trim();
-      const target = String(topProp.target || topProp.relPath || 'AGENTS.md').trim();
-      const why = trimText(topProp.why || topProp.reason);
-      const diffPreview = trimText(topProp.diff || topProp.patch).split('\n').slice(0, 3).join('\n');
-      const expanded = Boolean(diffPreview && diffOpenByProposal.get(proposalId));
-      const sig = `prop|${cid}|${isZh ? 'zh' : 'en'}|${chipBusy ? 1 : 0}|${expanded ? 1 : 0}|${proposalId}|${target}|${why}|${diffPreview}`;
-      if (readAttr(bar, ATTR_SIG) === sig) return false;
-      setAttr(bar, ATTR_SIG, sig); setAttr(bar, 'data-kind', 'proposal');
-      const label = isZh ? (why ? `建议更新 ${target}: ${why}` : `建议更新 ${target}`) : (why ? `Proposed -> ${target}: ${why}` : `Proposed -> ${target}`);
-      const row = makeOwnEl('div', 'agy-rpb-row'), actions = makeOwnEl('span', 'agy-rpb-actions');
-      appendNode(row, makeOwnEl('span', 'agy-rpb-text', label, { title: label }));
-      if (diffPreview) appendNode(actions, makeOwnEl('button', 'agy-rpb-btn is-ghost', isZh ? (expanded ? '收起差异' : '查看差异') : (expanded ? 'Hide diff' : 'Diff'), { 'aria-expanded': expanded ? 'true' : 'false', 'data-rpb-act': 'diff', onClick: () => { setBoundedMapEntry(diffOpenByProposal, proposalId, !expanded); syncChipBar(cid, getMainComposerBox(), isZhUi()); } }));
-      const dropProposal = () => patchCachedStatusData(cid, (d) => ({ ...d, pendingProposals: (d.pendingProposals || []).filter((it) => (it?.proposalId || it?.id) !== proposalId) }));
-      appendNode(actions, makeOwnEl('button', 'agy-rpb-btn is-primary', isZh ? '采纳' : 'Apply', {
-        disabled: chipBusy, 'data-rpb-act': 'apply',
-        onClick: () => void runChipAction(cid, repoRoot, async () => {
-          const res = await callGuidelinesRpc('save', { proposalId, cascadeId: cid, repoRoot });
-          if (res?.ok) { dropProposal(); toast(L('已采纳规则更新 ✓', 'Rule update applied ✓')); fetchStatus(cid, true); }
-          else toast(L('采纳规则失败，请稍后重试', 'Failed to apply rule update'));
-        }),
-      }));
-      appendNode(actions, makeOwnEl('button', 'agy-rpb-btn', isZh ? '忽略' : 'Dismiss', {
-        disabled: chipBusy, 'data-rpb-act': 'dismiss',
-        onClick: () => void runChipAction(cid, repoRoot, async () => { dismissedChipKeys.add(`p:${cid}:${proposalId}`); dropProposal(); await callGuidelinesRpc('dismiss', { proposalId, cascadeId: cid, repoRoot }); fetchStatus(cid, true); }),
-      }));
-      appendNode(row, actions);
-      expanded && diffPreview ? bar.replaceChildren(row, makeOwnEl('pre', 'agy-rpb-diff', diffPreview)) : bar.replaceChildren(row);
-      return true;
-    }
-    const sig = `mem|${cid}|${isZh ? 'zh' : 'en'}|${chipBusy ? 1 : 0}|${activeNote.key}|${activeNote.relPath}`;
-    if (readAttr(bar, ATTR_SIG) === sig) return false;
-    setAttr(bar, ATTR_SIG, sig); setAttr(bar, 'data-kind', 'memory');
-    const label = isZh ? `已记入项目备忘：${activeNote.relPath}` : `Noted in ${activeNote.relPath}`;
-    const row = makeOwnEl('div', 'agy-rpb-row'), actions = makeOwnEl('span', 'agy-rpb-actions');
-    appendNode(row, makeOwnEl('span', 'agy-rpb-text', label, { title: activeNote.text || label }));
-    if (activeNote.noteId) appendNode(actions, makeOwnEl('button', 'agy-rpb-btn', isZh ? '撤销' : 'Undo', {
-      disabled: chipBusy, 'data-rpb-act': 'undo',
-      onClick: () => void runChipAction(cid, repoRoot, async () => {
-        const res = await callGuidelinesRpc('undo', { noteId: activeNote.noteId, cascadeId: cid, repoRoot });
-        if (res?.ok) { dismissedChipKeys.add(`m:${cid}:${activeNote.key}`); patchCachedStatusData(cid, (d) => ({ ...d, recentMemoryNote: null })); toast(L('已撤销项目备忘 ✓', 'Memory note undone ✓')); fetchStatus(cid, true); }
-        else toast(L('撤销失败，请重试', 'Undo failed'));
-      }),
-    }));
-    appendNode(actions, makeOwnEl('button', 'agy-rpb-close', '×', { 'aria-label': isZh ? '关闭提示' : 'Dismiss', 'data-rpb-act': 'close', onClick: () => { dismissedChipKeys.add(`m:${cid}:${activeNote.key}`); removeBar(); } }));
-    appendNode(row, actions);
-    bar.replaceChildren(row);
-    return true;
   }
 
   async function renameConversationWithRetry(targetCid, nextTitle) {
@@ -273,26 +171,36 @@ export function createAnchorsPillRuntime({ desktop, studioPrefs, onStateChange }
 
   const offStudioPrefs = studioPrefs?.subscribe?.(() => {
     if (disposed) return;
-    const want = shouldSyncStatus();
-    if (!prevShouldSync && want && getActiveRouteCid()) fetchStatus(getActiveRouteCid(), true);
-    prevShouldSync = want; syncChipBar(getActiveRouteCid(), getMainComposerBox(), isZhUi()); emitChange();
+    const enabled = isEnabled();
+    if (!wasEnabled && enabled) fetchStatus(getActiveRouteCid(), true);
+    if (!enabled) timers.clear('settle');
+    wasEnabled = enabled;
+    emitChange();
   });
-  const offGuidelinesUpdated = bindWindowEvent(EVENT_GUIDELINES_UPDATED, () => { const c = getActiveRouteCid(); if (!disposed && c && shouldSyncStatus()) fetchStatus(c, true); });
 
   function read(snapshot) {
     const cid = snapshot ? snapshot.cid : getActiveRouteCid(), running = snapshot ? snapshot.isRunning : isComposerRunning();
-    return { cid, running, isZh: snapshot ? snapshot.isZh : isZhUi(), mainBox: snapshot ? snapshot.mainBox : getMainComposerBox(), handoffBusy: snapshot ? Boolean(snapshot.isHandoffBusy || running) : isHandoffBusy(cid, { isRunning: running }) };
+    return { cid, running, handoffBusy: snapshot ? Boolean(snapshot.isHandoffBusy || running) : isHandoffBusy(cid, { isRunning: running }) };
   }
 
   function write(snapshot, planArg) {
     if (disposed) return;
     const plan = planArg !== undefined ? planArg : read(snapshot);
     if (!plan) return;
-    const { cid, running, isZh, mainBox } = plan, handoffBusy = plan.handoffBusy !== undefined ? Boolean(plan.handoffBusy || running) : isHandoffBusy(cid, { isRunning: running });
-    if (cid !== prevCid) { prevCid = cid; timers.clear('settle'); if (cid && shouldSyncStatus()) fetchStatus(cid, true); }
-    else if (prevBusy === true && handoffBusy === false && cid && shouldSyncStatus()) timers.schedule('settle', () => { if (shouldSyncStatus() && !isHandoffBusy(cid)) fetchStatus(cid, true); }, 450);
+    const { cid, running } = plan;
+    const handoffBusy = plan.handoffBusy !== undefined
+      ? Boolean(plan.handoffBusy || running)
+      : isHandoffBusy(cid, { isRunning: running });
+    if (cid !== prevCid) {
+      prevCid = cid;
+      timers.clear('settle');
+      if (cid && isEnabled()) fetchStatus(cid, true);
+    } else if (prevBusy && !handoffBusy && cid && isEnabled()) {
+      timers.schedule('settle', () => {
+        if (isEnabled() && !isHandoffBusy(cid)) fetchStatus(cid, true);
+      }, 450);
+    }
     prevBusy = handoffBusy;
-    syncChipBar(cid, mainBox, isZh);
     syncSig(computeSignalSig(getSignal(cid)), Boolean(snapshot));
   }
 
@@ -300,11 +208,12 @@ export function createAnchorsPillRuntime({ desktop, studioPrefs, onStateChange }
   function dispose() {
     if (disposed) return;
     disposed = true;
-    offGuidelinesUpdated(); offStudioPrefs?.();
-    handoffInFlight = chipBusy = false; statusGuard.clear(); dismissedChipKeys.clear(); diffOpenByProposal.clear();
+    offStudioPrefs?.();
+    handoffInFlight = false;
+    statusGuard.clear();
     dismissedHandoffByCid.clear();
-    timers.clearAll(); removeBar();
+    timers.clearAll();
   }
 
-  return { topics: ['composer', 'metrics', 'route', 'prefs', 'subagent'], read, write, sync, dispose, getSignal, fetchStatus, getCachedStatusData, dismissHandoff, executeHandoff, renameConversationWithRetry };
+  return { topics: ['composer', 'metrics', 'route', 'prefs', 'subagent'], read, write, sync, dispose, getSignal, fetchStatus, dismissHandoff, executeHandoff };
 }

@@ -15,7 +15,7 @@
           "eager": true,
           "background": "off"
         },
-        "rule_propose": {
+        "anchor_dismiss": {
           "eager": true,
           "background": "off"
         }

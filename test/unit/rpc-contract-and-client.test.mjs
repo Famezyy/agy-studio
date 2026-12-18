@@ -72,6 +72,7 @@ const RETIRED_ACTIONS = [
   'codex.quota', 'getLearnPackStatus', 'buildLearnPack', 'recordLearnPackSession',
   'project.learnPack.build', 'project.learnSession.record',
   'getLineageCharter', 'updateLineageCharter', 'recordHandoffLineage', 'generateHandoffTitle', 'cleanupRetiredLocalAnchors',
+  'studio.guidelines.save', 'studio.guidelines.dismiss',
   'anchors.charter.get', 'anchors.charter.update', 'anchors.lineage.record', 'anchors.handoffTitle.generate', 'anchors.retiredFiles.cleanup',
   'getMaintenanceDigest', 'refreshMaintenanceDigest', 'snoozeMaintenanceDigest', 'archiveStaleConversations',
   'unarchiveConversations', 'removeOrphanWorktree', 'dismissMaintenanceItem', 'recordMaintenanceArchiveReceipt',
@@ -447,8 +448,8 @@ test('defineServiceRpc forwards canonical action names directly without legacy b
   assert.deepEqual(badOpus, { reqId: 'o1', result: { ok: false, error: 'invalid_cascade_id' } });
   const badCompact = await dispatchRpc({ reqId: 'a1', action: 'compact.request.dismiss', payload: { cascadeId: '../bad' } });
   assert.equal(badCompact.result.ok, false);
-  const badGuidelineDismiss = await dispatchRpc({ reqId: 'n1', action: 'studio.guidelines.dismiss', payload: {} });
-  assert.deepEqual(badGuidelineDismiss, { reqId: 'n1', result: { ok: false, error: 'missing_proposal_id' } });
+  const badGuidelineUndo = await dispatchRpc({ reqId: 'n1', action: 'studio.guidelines.undo', payload: { proposalId: 'obsolete' } });
+  assert.deepEqual(badGuidelineUndo, { reqId: 'n1', result: { ok: false, error: 'missing_undo_id' } });
 });
 
 test('dispatch preserves handler envelopes and normalizes coded and uncoded errors', async () => {

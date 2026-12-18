@@ -5,10 +5,7 @@ import { ANCHOR_ID_RE, MEMORY_ID_RE, MEMORY_TOPIC_RE, redactSensitiveText, sha1S
 const kinds = ['veto', 'dead_end', 'quant'];
 const scopes = ['session', 'project'];
 const identifier = re => ({ type: 'string', pattern: re.source, maxLength: 16 });
-// Antigravity compiles tool patterns with RE2. Each dot must precede a non-dot.
-const targetPattern = /^(AGENTS\.md|GEMINI\.md|\.agents\/rules\/[a-z0-9](\.?[a-z0-9_-])*\.md)$/;
-const targetMaxLength = '.agents/rules/'.length + 64 + '.md'.length;
-const limits = { text: 500, diff: 1200, why: 240, when: 160, reason: 160 };
+const limits = { text: 500, when: 160, reason: 160 };
 const string = maxLength => ({ type: 'string', minLength: 1, maxLength, pattern: '\\S' });
 
 function tool(name, description, properties, required = Object.keys(properties)) {
@@ -24,10 +21,6 @@ export const MCP_TOOLS = [
     topic: { type: 'string', pattern: MEMORY_TOPIC_RE.source }, text: string(limits.text),
     replaces: identifier(MEMORY_ID_RE), source: identifier(ANCHOR_ID_RE),
   }, ['topic', 'text']),
-  tool('rule_propose', 'Queue a rule change for review without editing the target.', {
-    target: { type: 'string', pattern: targetPattern.source, maxLength: targetMaxLength },
-    diff: string(limits.diff), why: string(limits.why),
-  }),
   tool('anchor_dismiss', 'Mark a reviewed project anchor candidate as discarded so it leaves the curation queue.', {
     anchorId: identifier(ANCHOR_ID_RE), reason: string(limits.reason),
   }, ['anchorId']),
@@ -43,7 +36,7 @@ function clean(value, field) {
 
 // The hook repeats validation before any persistence, including wrapped MCP calls.
 export function validateCall(name, args) {
-  const { kind, text, scope = 'session', when, topic, replaces, source, anchorId, reason, target, diff, why } = args ?? {};
+  const { kind, text, scope = 'session', when, topic, replaces, source, anchorId, reason } = args ?? {};
   const id = value => sha1Short(value).slice(0, 12);
   const valid = (value, re) => typeof value === 'string' && re.test(value);
   switch (name) {
@@ -66,13 +59,6 @@ export function validateCall(name, args) {
     case 'anchor_dismiss': {
       if (!valid(anchorId, ANCHOR_ID_RE)) throw new Error('Invalid anchorId');
       return { ok: true, anchorId, ...(reason !== undefined && { reason: clean(reason, 'reason') }) };
-    }
-    case 'rule_propose': {
-      if (typeof target !== 'string' || target.length > targetMaxLength || !targetPattern.test(target)) {
-        throw new Error('Invalid rule target');
-      }
-      const cleanDiff = clean(diff, 'diff'), cleanWhy = clean(why, 'why');
-      return { ok: true, proposalId: 'prop:' + id(target + ':' + diff + ':' + why), target, diff: cleanDiff, why: cleanWhy, status: 'pending' };
     }
     default: throw new Error('Unknown tool');
   }

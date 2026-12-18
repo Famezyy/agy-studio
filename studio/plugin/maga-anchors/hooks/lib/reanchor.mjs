@@ -176,7 +176,7 @@ export function appendSessionAnchor(paths, cid, rawCwd, { kind, text, anchorId, 
     calls: (Number(old?.calls) || 0) + 1, sessions: sessionIds.length, sessionIds, lastCallAt: now,
     lastSessionAt: fresh ? now : old.lastSessionAt, toolName: 'anchor',
   });
-  const { stateFile, state } = loadConvAnchorState(paths.pluginDataDir, cid, paths.anchorsDataDir);
+  const { stateFile, state } = loadConvAnchorState(paths.pluginDataDir, cid);
   writeAtomicJson(stateFile, state);
 }
 
@@ -185,7 +185,7 @@ export function transcriptStats(cid, payload, paths) {
   const dir = path.join(paths.brainDir, cid, '.system_generated', 'logs');
   const file = [payload.transcriptPath, path.join(dir, 'transcript_full.jsonl'), path.join(dir, 'transcript.jsonl')]
     .find(candidate => typeof candidate === 'string' && fs.existsSync(candidate));
-  const stats = { found: false, turns: 0, checkpoints: 0, latest: -1, latestHasIndex: false, latestOffset: -1, latestSig: '' };
+  const stats = { found: false, checkpoints: 0, latest: -1, latestHasIndex: false, latestOffset: -1, latestSig: '' };
   if (!file) return stats;
   let fd;
   try {
@@ -203,8 +203,6 @@ export function transcriptStats(cid, payload, paths) {
       try { row = JSON.parse(line); } catch { continue; }
       if (!row || typeof row !== 'object') continue;
       stats.found = true;
-      if (row.type === 'USER_INPUT' && ['USER', 'USER_EXPLICIT'].includes(row.source) &&
-          !/^\s*The following is a <SYSTEM_MESSAGE>/i.test(row.content)) stats.turns++;
       if (!isCompletedCheckpointStep(row)) continue;
       stats.checkpoints++;
       if (Number.isInteger(row.step_index)) {

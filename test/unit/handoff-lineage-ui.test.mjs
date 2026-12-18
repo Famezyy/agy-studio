@@ -1,8 +1,8 @@
 /**
- * Pure JSDOM unit tests for Milestone Handoff & Memory Sync UI contracts:
+ * Pure JSDOM unit tests for Milestone Handoff and project memory UI contracts:
  * Lexical prompt injection, slim anchors-pill (manual executeHandoff, archiveParent,
  * copyOnly fallback, compactionCount signal), dismissible G>=3
- * Autonomy Pill, quota-popover manual handoff button, and memory/rule-proposal chips.
+ * Autonomy Pill, quota-popover manual handoff button, and Overview memory drawer.
  */
 import assert from 'node:assert/strict';
 import path from 'node:path';
@@ -198,6 +198,7 @@ test('JSDOM lifecycle: G3 handoff dismissal survives reload, preserves manual ha
       const pillAtG3 = dom.window.document.getElementById('agy-autonomy-pill');
       assert.equal(anchorsRt.getSignal().recommended, true);
       assert.equal(pillAtG3.hidden, false);
+      assert.equal(dom.window.document.querySelectorAll('#agy-rule-proposal-bar').length, 0);
       assert.equal(pillAtG3.dataset.state, 'handoff');
       assert.equal(pillAtG3.dataset.tone, 'neutral');
       assert.equal(pillAtG3.querySelector('.agy-auto-tight').textContent, 'G3');
@@ -418,9 +419,9 @@ test('quota-popover renders [data-ag-qp-handoff] and dispatches direct handoff w
   }
 });
 
-test('anchors-pill syncs anchors.status.get when anchorsMode is off & conversationMemoryEnabled is true, renders #agy-rule-proposal-bar apply/diff/undo chips, and stops when both are off', async (t) => {
+test('anchors-pill only syncs in anchors mode and never mounts composer bars for stale daemon payloads', async t => {
   const { JSDOM } = await import('jsdom');
-  const { createAnchorsPillRuntime, RULE_PROPOSAL_BAR_ID } = await import(
+  const { createAnchorsPillRuntime } = await import(
     pathToFileURL(path.join(REPO_ROOT, 'desktop', 'modules', 'anchors-pill.mjs')).href
   );
   const dom = new JSDOM(
@@ -436,37 +437,12 @@ test('anchors-pill syncs anchors.status.get when anchorsMode is off & conversati
   t.mock.timers.enable({ apis: ['setTimeout'] });
   try {
     const rpcCalls = [];
-    let pendingProposals = [
-      {
-        proposalId: 'prop-1',
-        target: '.agents/rules/reporting.md',
-        why: 'Keep user summaries concise',
-        diff: '+ - Lead with outcomes.',
-      },
-    ];
-    let recentMemoryNote = {
-      noteId: 'note-1',
-      topic: 'quirks',
-      relPath: '.agents/memory/quirks.md',
-      text: 'Trigger glob loads on edit.',
-    };
     dom.window.__agProjectCall = async (action, payload) => {
       rpcCalls.push({ action, payload });
-      if (action === 'studio.guidelines.save') {
-        pendingProposals = [];
-        return { ok: true };
-      }
-      if (action === 'studio.guidelines.undo') {
-        recentMemoryNote = null;
-        return { ok: true };
-      }
       return {
-        ok: true,
-        compactionCount: 1,
-        cid: payload?.cascadeId || '',
-        repoRoot: '/tmp/repo',
-        pendingProposals: [...pendingProposals],
-        recentMemoryNote,
+        ok: true, compactionCount: 3, cid: payload.cascadeId,
+        pendingProposals: payload.cascadeId === 'cid-mem-1' ? [{ proposalId: 'legacy' }] : [],
+        recentMemoryNote: { noteId: 'legacy', topic: 'quirks' },
       };
     };
     let curPrefs = { anchorsMode: 'off', conversationMemoryEnabled: true };
@@ -481,65 +457,72 @@ test('anchors-pill syncs anchors.status.get when anchorsMode is off & conversati
     const flush = async () => {
       for (let i = 0; i < 6; i += 1) await Promise.resolve();
     };
-    const mainBox = dom.window.document.getElementById('antigravity.agentSidePanelInputBox');
     const rt = createAnchorsPillRuntime({ studioPrefs });
+    const setMode = mode => {
+      curPrefs = { ...curPrefs, anchorsMode: mode };
+      for (const fn of listeners) fn(curPrefs, 'patch');
+    };
     try {
-      // 1. Initial cid + cid switch fire anchors.status.get even when anchorsMode === 'off' and mount #agy-rule-proposal-bar
-      rt.write(null, { cid: 'cid-mem-1', running: false, handoffBusy: false, isZh: false, mainBox });
+      rt.sync();
       await flush();
-      assert.equal(rpcCalls.filter((c) => c.action === 'anchors.status.get' && c.payload?.cascadeId === 'cid-mem-1').length, 1);
-
-      let bar = dom.window.document.getElementById(RULE_PROPOSAL_BAR_ID);
-      assert.ok(bar, '#agy-rule-proposal-bar renders for pending proposal');
-      assert.equal(bar.getAttribute('data-kind'), 'proposal');
-      bar.querySelector('[data-rpb-act="diff"]').click();
-      assert.ok(bar.querySelector('.agy-rpb-diff'), 'clicking Diff reveals diff preview');
-      bar.querySelector('[data-rpb-act="apply"]').click();
+      assert.deepEqual(rpcCalls, []);
+      setMode('semi');
       await flush();
-      assert.ok(rpcCalls.some((c) => c.action === 'studio.guidelines.save' && c.payload?.proposalId === 'prop-1'));
-
-      // After proposal is applied, chip transitions to recentMemoryNote undo chip
-      bar = dom.window.document.getElementById(RULE_PROPOSAL_BAR_ID);
-      assert.ok(bar && bar.getAttribute('data-kind') === 'memory');
-      bar.querySelector('[data-rpb-act="undo"]').click();
-      await flush();
-      assert.ok(rpcCalls.some((c) => c.action === 'studio.guidelines.undo' && c.payload?.noteId === 'note-1'));
-      assert.equal(dom.window.document.getElementById(RULE_PROPOSAL_BAR_ID), null);
+      assert.equal(rt.getSignal().compactionCount, 3);
+      assert.equal(rt.getSignal().recommended, true);
+      assert.equal(dom.window.document.querySelector('#agy-rule-proposal-bar'), null);
 
       dom.window.history.replaceState({}, '', '/c/cid-mem-2');
-      rt.write(null, { cid: 'cid-mem-2', running: false, handoffBusy: false, isZh: false, mainBox });
+      rt.sync();
       await flush();
-      assert.equal(rpcCalls.filter((c) => c.action === 'anchors.status.get' && c.payload?.cascadeId === 'cid-mem-2').length, 1);
+      assert.equal(dom.window.document.querySelector('#agy-rule-proposal-bar'), null);
+      assert.deepEqual(rpcCalls.map(c => [c.action, c.payload.cascadeId]), [
+        ['anchors.status.get', 'cid-mem-1'], ['anchors.status.get', 'cid-mem-2'],
+      ]);
 
-      // 2. busy -> idle settle schedules 450ms refresh even when anchorsMode === 'off'
-      rt.write(null, { cid: 'cid-mem-2', running: true, handoffBusy: true, isZh: false, mainBox });
-      rt.write(null, { cid: 'cid-mem-2', running: false, handoffBusy: false, isZh: false, mainBox });
-      assert.equal(rpcCalls.filter((c) => c.action === 'anchors.status.get' && c.payload?.cascadeId === 'cid-mem-2').length, 1);
+      const settle = () => {
+        rt.write(null, { cid: 'cid-mem-2', running: true, handoffBusy: true });
+        rt.write(null, { cid: 'cid-mem-2', running: false, handoffBusy: false });
+      };
+      settle();
+      assert.equal(rpcCalls.length, 2);
       t.mock.timers.tick(460);
       await flush();
-      assert.equal(rpcCalls.filter((c) => c.action === 'anchors.status.get' && c.payload?.cascadeId === 'cid-mem-2').length, 2);
-
-      // 3. Disabling BOTH anchorsMode and conversationMemoryEnabled stops fetches and hides chip bar
-      rt.write(null, { cid: 'cid-mem-2', running: true, handoffBusy: true, isZh: false, mainBox });
-      rt.write(null, { cid: 'cid-mem-2', running: false, handoffBusy: false, isZh: false, mainBox });
-      curPrefs = { anchorsMode: 'off', conversationMemoryEnabled: false };
-      for (const fn of listeners) fn(curPrefs, 'patch');
+      assert.equal(rpcCalls.length, 3);
+      settle();
+      setMode('off');
       t.mock.timers.tick(500);
-      await flush();
-      assert.equal(rpcCalls.filter((c) => c.action === 'anchors.status.get' && c.payload?.cascadeId === 'cid-mem-2').length, 2);
-
-      const countBeforeOff = rpcCalls.length;
       dom.window.history.replaceState({}, '', '/c/cid-mem-3');
-      rt.write(null, { cid: 'cid-mem-3', running: false, handoffBusy: false, isZh: false, mainBox });
-      t.mock.timers.tick(500);
+      rt.sync();
       await flush();
-      assert.equal(rpcCalls.length, countBeforeOff, 'zero anchors.status.get calls while both modes are off');
+      assert.equal(rpcCalls.length, 3);
+      assert.equal(rt.getSignal().enabled, false);
 
-      // 4. Re-enabling conversationMemoryEnabled immediately fetches active cid
-      curPrefs = { anchorsMode: 'off', conversationMemoryEnabled: true };
-      for (const fn of listeners) fn(curPrefs, 'patch');
-      await flush();
-      assert.equal(rpcCalls.filter((c) => c.action === 'anchors.status.get' && c.payload?.cascadeId === 'cid-mem-3').length, 1);
+      await t.test('Overview memory drawer still opens the project index with handoff disabled', async () => {
+        const { createOverviewQuickBar } = await import('../../desktop/modules/overview-quick-bar.mjs');
+        const project = { id: 'repo', name: 'Demo', dirPath: '/repo' };
+        const opened = [];
+        dom.window.__agProjectCall = async (action, payload) => {
+          rpcCalls.push({ action, payload });
+          return { ok: true, count: 1, candidates: [{ kind: 'veto', text: 'Keep this lesson', anchorId: 'a1' }] };
+        };
+        const bar = createOverviewQuickBar({ L: zh => zh }, {
+          resolveActiveOverviewWorkspace: () => ({ project }),
+          openProjectDocModal: (...args) => opened.push(args),
+        });
+        try {
+          const doc = dom.window.document;
+          bar.sync(doc.body, doc.body.firstElementChild, 'cid-mem-3', true);
+          doc.querySelector('[data-ov-quick="memory"]').click();
+          await flush();
+          assert.equal(rpcCalls.at(-1).action, 'anchors.candidates.get');
+          const drawer = doc.querySelector('.ag-ov-memory-drawer');
+          assert.match(drawer.textContent, /记忆提炼.*Keep this lesson/);
+          drawer.querySelector('.ag-ov-memory-header button').click();
+          assert.deepEqual(opened, [[project, { kind: 'doc', relPath: '.agents/memory/MEMORY.md' }]]);
+          assert.equal(doc.querySelector('#agy-rule-proposal-bar'), null);
+        } finally { bar.dispose(); }
+      });
     } finally {
       rt.dispose();
     }

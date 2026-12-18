@@ -101,7 +101,7 @@ function evaluateDeterministicLocks(payload, paths, cid, opts) {
   if (name === 'run_command') return shellLocks(cwdOf(payload, args), String(args.CommandLine || args.command || ''), paths);
   const target = editTarget(payload);
   if (!target || isInsideDirPath(target, payload?.artifactDirectoryPath)) return allow;
-  const { state } = loadConvAnchorState(paths.pluginDataDir, cid, paths.anchorsDataDir);
+  const { state } = loadConvAnchorState(paths.pluginDataDir, cid);
   return fileLocks(target, state, opts.now ?? Date.now());
 }
 
@@ -118,14 +118,9 @@ function parsed(value) {
 function toolIdentity(payload) {
   const { name, args = {} } = payload.toolCall || {};
   const wrapped = name === 'call_mcp_tool', raw = wrapped ? args.ToolName : name;
-  const match = /^(?:default_api:)?(?:mcp_maga-anchors_(?:maga-anchors_)?)?(anchor|memory_note|rule_propose|anchor_dismiss)$/.exec(raw);
+  const match = /^(?:default_api:)?(?:mcp_maga-anchors_(?:maga-anchors_)?)?(anchor|memory_note|anchor_dismiss)$/.exec(raw);
   if (!match) return null;
   return { name: match[1], args: wrapped ? parsed(args.Arguments ?? args.ToolArguments ?? args.ToolArgs ?? args.args) : args };
-}
-
-function appendJournal(paths, file, entry) {
-  fs.mkdirSync(paths.stateDir, { recursive: true });
-  fs.appendFileSync(path.join(paths.stateDir, file), JSON.stringify(entry) + '\n', { mode: 0o600 });
 }
 
 function rejectMemory(state, error, message = '') {
@@ -186,16 +181,13 @@ function postTool(payload, paths, cid, state, now) {
     appendSessionAnchor(paths, cid, cwd, { ...record, isSubagent, now });
     return;
   }
-  if (tool.name !== 'rule_propose') return applyMemoryCall(paths, state, tool.name, record, cwd, cid, now);
-  const repoRoot = computeCanonicalRepoIdentity(cwd).mainRoot || cwd;
-  const { ok, ...fields } = record;
-  appendJournal(paths, 'rule-proposals.jsonl', { ...fields, cid, repoRoot, createdAt: now });
+  return applyMemoryCall(paths, state, tool.name, record, cwd, cid, now);
 }
 
 export function evaluateHookEvent(payload, opts = {}) {
   const event = payload?.hookEventName, paths = pathsFor(opts);
   const cid = getSafeCid(payload?.conversationId), now = opts.now ?? Date.now();
-  const { stateFile, state } = loadConvAnchorState(paths.pluginDataDir, cid, paths.anchorsDataDir);
+  const { stateFile, state } = loadConvAnchorState(paths.pluginDataDir, cid);
   if (event === 'PreToolUse' || (!event && payload?.toolCall)) {
     touchPluginPulse(paths.pluginDataDir, HOOKS_JSON_PATH);
     const rule = evaluateRuleWhyPinGuard(payload, paths, opts);
@@ -240,6 +232,4 @@ export function runAnchorGuardCli(opts = {}) {
   process.stdout.write(JSON.stringify(result) + '\n');
 }
 
-export async function runAnchorGuardCliAsync(opts = {}) { return runAnchorGuardCli(opts); }
-
-if (isDirectEntryExecution(import.meta.url)) await runAnchorGuardCliAsync();
+if (isDirectEntryExecution(import.meta.url)) runAnchorGuardCli();

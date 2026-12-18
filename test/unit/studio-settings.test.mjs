@@ -102,9 +102,6 @@ test('Flattened 7-category rail/drawer navigation, legacy route aliases, and zer
       if (action === 'codex.status') {
         return { ok: true, codexAvailable: true, installed: true, authenticated: true, channel: { authMode: 'oauth', model: 'gpt-6.2-sol', reasoningEffort: 'high' } };
       }
-      if (action === 'studio.guidelines.get') {
-        return { ok: true, repoRoot: '/tmp/demo', projectName: 'demo', rootAgents: { exists: false }, onDemandRules: [], memory: { exists: false, recentNotes: [] }, pendingProposals: [], deterministicLocks: { present: false } };
-      }
       if (action === 'git.policy.get') return { ok: true, guardActive: true, policy: { defaultMode: 'observe', blockForcePushProtected: true, blockPushTags: false }, projectsSummary: [], staleProjects: [], recentEvents: [] };
       if (action === 'remote.status.get') return { ok: true, config: { enabled: false, port: 18791, transport: 'loopback', allowedHosts: ['127.0.0.1'], allowedOrigins: [] }, gateway: { running: false, port: 18791, healthStatus: 'off' }, devices: [] };
       if (action === 'studio.update.status') return { ok: true, local: { version: '2.7.0' }, status: { inProgress: false } };
@@ -485,8 +482,7 @@ test('Safety & Behavior view (renderL2Rules) renders clean global switches & Git
     assert.ok(enHost.querySelector('[data-ms-kind="wf-global"][data-ms-key="blockForcePushProtected"]'));
     assert.ok(enHost.querySelector('[data-ms-kind="wf-global"][data-ms-key="blockPushTags"]'));
     assert.ok(enHost.querySelector('[data-ms-nav="rules-git-repos"]'));
-    // Project-specific docs, proposals, memory lists & locks belong to the Project Page, never generic Settings.
-    assert.equal(enHost.querySelector('[data-ms-gl-proposal]'), null);
+    // Project-specific docs, memory lists & locks belong to the Project Page, never generic Settings.
     assert.equal(enHost.querySelector('[data-ms-gl-locks]'), null);
     assert.equal(enHost.querySelector('[data-ms-gl-git-block]'), null);
 

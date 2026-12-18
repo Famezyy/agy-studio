@@ -68,23 +68,16 @@ function policyRepo(t) {
   return { dir, git: (...args) => fixtureGit(dir, args) };
 }
 
-test('MCP server exposes the four anchor and memory tools without legacy milestone_record', async () => {
-  const names = MCP_TOOLS.map((t) => t.name); deepEqual(names, ['anchor', 'memory_note', 'rule_propose', 'anchor_dismiss']);
-  const listRes = await dispatchJsonRpcMessage({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} });
-  deepEqual(listRes.result.tools.map((t) => t.name), ['anchor', 'memory_note', 'rule_propose', 'anchor_dismiss']);
-  const badProp = await handleToolCall('rule_propose', { target: '../outside.md', diff: '+ bad', why: 'escape' });
-  equal(badProp.isError, true);
-});
-
-test('rule_propose advertises a lookaround-free pattern with the same path limits as the handler', () => {
-  const { pattern, maxLength } = MCP_TOOLS.find(t => t.name === 'rule_propose').inputSchema.properties.target; doesNotMatch(pattern, /\(\?<?[!=]/);
-  const re = new RegExp(pattern);
-  for (const [target, valid] of [['AGENTS.md', true], ['GEMINI.md', true], ['.agents/rules/a.b-c_d.md', true], ['.agents/rules/' + 'a'.repeat(64) + '.md', true], [
-    '.agents/rules/' + 'a'.repeat(65) + '.md', false], ['.agents/rules/a..b.md', false], ['.agents/rules/a..md', false], ['.agents/rules/../x.md', false], [
-    '.agents/rules/.x.md', false]]) {
-    equal(target.length <= maxLength && re.test(target), valid, target);
-    equal(handleToolCall('rule_propose', { target, diff: '+ rule', why: 'test' }).isError, !valid, target);
-  }
+test('MCP tools/list and configuration expose exactly the three active anchor and memory tools', () => {
+  const names = ['anchor', 'memory_note', 'anchor_dismiss'];
+  deepEqual(MCP_TOOLS.map(tool => tool.name), names);
+  const listRes = dispatchJsonRpcMessage({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} });
+  deepEqual(listRes.result.tools.map(tool => tool.name), names);
+  const config = readJson(join(REPO, 'studio', 'plugin', 'maga-anchors', 'mcp_config.json'));
+  deepEqual(Object.keys(config.mcpServers['maga-anchors'].tools), names);
+  const retired = handleToolCall('rule_propose', { target: 'AGENTS.md', diff: '+ rule', why: 'test' });
+  equal(retired.isError, true);
+  equal(JSON.parse(retired.content[0].text).error, 'Unknown tool');
 });
 
 test('AC1: cid-keyed session anchors survive compaction across nested sub-repos and sibling directories (zero worktree_mismatch)', async () => {
@@ -108,8 +101,7 @@ test('AC1: cid-keyed session anchors survive compaction across nested sub-repos 
   } finally { env.cleanup(); }
 });
 
-test('AC2: memory_note writes topic card + MEMORY.md index (capped at 3/session), while rule_propose queues pending chip without silent rule mutation',
-  async () => {
+test('AC2: memory_note writes topic card and index, retired calls never queue or mutate rules', async () => {
   const env = makeTempEnv(), cid = '3a206201-8987-48fb-a22c-03264984b3c4';
   const hookOpts = { antigravityDir: env.antigravityDir, stateDir: env.stateDir, pluginDataDir: env.pluginDataDir, brainDir: env.brainDir,
     prefsFile: env.prefsFile };
@@ -126,18 +118,15 @@ test('AC2: memory_note writes topic card + MEMORY.md index (capped at 3/session)
     const journalFile = join(env.stateDir, 'memory-journal.jsonl');
     for (const [input, expected] of [[topicFile, true], [indexFile, true], [journalFile, true]]) equal(fs.existsSync(input), expected);
     match(fs.readFileSync(topicFile, 'utf8'), /trigger:glob/); match(fs.readFileSync(indexFile, 'utf8'), /host-quirks\.md/);
-    const propOut = await handleToolCall('rule_propose', { target: '.agents/rules/reporting.md',
-      diff: '- Keep user-facing report main prose free of file paths and layer codes.',
-      why: 'Prevent completion reports from regressing into code-diff ledgers' });
-    equal(propOut.isError, false);
-    evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cid, cwd: env.repoRoot, toolCall: { name: 'mcp_maga-anchors_maga-anchors_rule_propose',
-      args: { target: '.agents/rules/reporting.md', diff: '- Keep user-facing report main prose free of file paths and layer codes.',
-      why: 'Prevent completion reports from regressing into code-diff ledgers' } }, toolResult: { output: propOut.content[0].text } }, hookOpts);
-    equal(fs.existsSync(join(env.repoRoot, '.agents', 'rules', 'reporting.md')), false);
+    const args = { target: 'AGENTS.md', diff: '+ rule', why: 'legacy client' };
+    for (const toolCall of [
+      { name: 'mcp_maga-anchors_maga-anchors_rule_propose', args },
+      { name: 'call_mcp_tool', args: { ServerName: 'maga-anchors', ToolName: 'rule_propose', Arguments: args } },
+    ]) {
+      evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cid, cwd: env.repoRoot, toolCall, toolResult: { ok: true } }, hookOpts);
+    }
+    equal(fs.existsSync(join(env.stateDir, 'rule-proposals.jsonl')), false);
     equal(fs.readFileSync(agentsPath, 'utf8'), '# Repo Router\n- Core rule.\n');
-    const proposalsRaw = fs.readFileSync(join(env.stateDir, 'rule-proposals.jsonl'), 'utf8').trim();
-    const proposal = JSON.parse(proposalsRaw.split('\n')[0]); expectFields(proposal, { status: 'pending', target: '.agents/rules/reporting.md' });
-    equal(proposal.cid, cid);
   } finally { env.cleanup(); }
 });
 
@@ -163,7 +152,7 @@ test('AC3: Why-Pin removal guard blocks deleting pinned clauses unless moved to 
   } finally { env.cleanup(); }
 });
 
-test('AC4: memory-rules-service RPC lifecycle covers plugin sync, status, 3-layer guidelines save/undo/dismiss, and handoff model guardrails', async () => {
+test('AC4: memory-rules-service RPC lifecycle covers plugin sync, status, 3-layer guidelines and memory undo, and handoff model guardrails', async () => {
   const env = makeTempEnv(), cid = '5f92a7b1-2345-4c8d-9abc-1234567890ef', pluginsDir = join(env.root, 'plugins');
   const homeDir = join(env.root, 'home'); ensureDir(join(homeDir, '.gemini'));
   fs.writeFileSync(join(homeDir, '.gemini', 'AGENTS.md'), '# Global Kernel\n- Stay concise.\n');
@@ -183,42 +172,26 @@ test('AC4: memory-rules-service RPC lifecycle covers plugin sync, status, 3-laye
     const parsedNote = JSON.parse(noteOut.content[0].text);
     evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cid, cwd: env.repoRoot, toolCall: { name: 'mcp_maga-anchors_maga-anchors_memory_note',
       args: { topic: 'build-tips', text: 'Run npm run build:hooks after core/shared edits.' } }, toolResult: { output: noteOut.content[0].text } }, hookOpts);
-    const prop1Out = await handleToolCall('rule_propose', { target: '.agents/rules/reporting.md',
-      diff: '+ - Lead completion summaries with user-visible behavior.', why: 'Keep user summaries outcome-first' });
-    const parsedProp1 = JSON.parse(prop1Out.content[0].text);
-    evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cid, cwd: env.repoRoot, toolCall: { name: 'mcp_maga-anchors_maga-anchors_rule_propose',
-      args: { target: '.agents/rules/reporting.md', diff: '+ - Lead completion summaries with user-visible behavior.',
-      why: 'Keep user summaries outcome-first' } }, toolResult: { output: prop1Out.content[0].text } }, hookOpts);
-    const prop2Out = await handleToolCall('rule_propose', { target: '.agents/rules/testing.md', diff: '- Keep unit tests pure in-memory.',
-      why: 'Avoid child processes in unit tier' });
-    const parsedProp2 = JSON.parse(prop2Out.content[0].text);
-    evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cid, cwd: env.repoRoot, toolCall: { name: 'mcp_maga-anchors_maga-anchors_rule_propose',
-      args: { target: '.agents/rules/testing.md', diff: '- Keep unit tests pure in-memory.', why: 'Avoid child processes in unit tier' } }, toolResult: {
-      output: prop2Out.content[0].text } }, hookOpts);
+    ensureDir(join(env.repoRoot, '.agents', 'rules'));
+    fs.writeFileSync(join(env.repoRoot, '.agents', 'rules', 'reporting.md'), '---\ntrigger: model_decision\n---\n- Lead with outcomes.\n');
     const status = getAnchorsStatus({ cascadeId: cid, repoRoot: env.repoRoot }, svcOpts);
     expectFields(status, { ok: true, pluginInstalled: true, compactionCount: 3, handoffRecommended: true }); equal(status.sessionAnchors.length, 1);
-    equal(status.sessionAnchors[0].kind, 'veto'); equal(status.pendingProposals.length, 2); equal(status.recentMemoryNote?.noteId, parsedNote.noteId);
-    const saveRes = await handleWorkingGuidelinesRpc('studio.guidelines.save', { proposalId: parsedProp1.proposalId, cascadeId: cid, repoRoot: env.repoRoot },
-      svcOpts);
-    equal(saveRes.ok, true);
-    const reportingRulePath = join(env.repoRoot, '.agents', 'rules', 'reporting.md'); equal(fs.existsSync(reportingRulePath), true);
-    const reportingContent = fs.readFileSync(reportingRulePath, 'utf8');
-    for (const pattern of [/^---\ntrigger: model_decision\ndescription: Keep user summaries outcome-first\n---/,
-      /- Lead completion summaries with user-visible behavior\. <!-- why: 2026-12-14 cid:5f92a7b1 Keep user summaries outcome-first -->/]) match(reportingContent,
-      pattern);
+    equal(status.sessionAnchors[0].kind, 'veto');
+    for (const key of ['pendingCount', 'proposals', 'pendingProposals', 'recentMemoryNote', 'tokenBudget']) {
+      equal(Object.hasOwn(status, key), false, key);
+    }
     const gl = await handleWorkingGuidelinesRpc('studio.guidelines.get', { cascadeId: cid, repoRoot: env.repoRoot }, svcOpts);
     equal(gl.ok, true); equal(gl.rootAgents.exists, true); equal(gl.onDemandRules.length, 1); equal(gl.onDemandRules[0].relPath, '.agents/rules/reporting.md');
-    equal(gl.onDemandRules[0].trigger, 'model_decision'); expectFields(gl.memory, { exists: true, topicCount: 1 }); equal(gl.pendingProposals.length, 1);
-    equal(gl.pendingProposals[0].proposalId, parsedProp2.proposalId);
-    const disRes = await handleWorkingGuidelinesRpc('studio.guidelines.dismiss', { proposalId: parsedProp2.proposalId }, svcOpts);
-    equal(disRes.ok, true); equal(getAnchorsStatus({ cascadeId: cid, repoRoot: env.repoRoot }, svcOpts).pendingCount, 0);
+    equal(gl.onDemandRules[0].trigger, 'model_decision'); expectFields(gl.memory, { exists: true, topicCount: 1 });
+    deepEqual(gl.memoryNotes.map(note => note.noteId), [parsedNote.noteId]);
+    for (const key of ['rules', 'proposals', 'pendingProposals', 'recentNotes']) equal(Object.hasOwn(gl, key), false, key);
     const topicCardPath = join(env.repoRoot, '.agents', 'memory', 'build-tips.md');
     const memIndexPath = join(env.repoRoot, '.agents', 'memory', 'MEMORY.md'); equal(fs.existsSync(topicCardPath), true);
     const undoNote = await handleWorkingGuidelinesRpc('studio.guidelines.undo', { noteId: parsedNote.noteId, repoRoot: env.repoRoot }, svcOpts);
     expectFields(undoNote, { ok: true, kind: 'memory_note' }); equal(fs.existsSync(topicCardPath), false);
     doesNotMatch(fs.readFileSync(memIndexPath, 'utf8'), /build-tips\.md/);
-    const undoProp = await handleWorkingGuidelinesRpc('studio.guidelines.undo', { proposalId: parsedProp1.proposalId, repoRoot: env.repoRoot }, svcOpts);
-    expectFields(undoProp, { ok: true, kind: 'rule_proposal' }); equal(fs.existsSync(reportingRulePath), false);
+    const afterUndo = await handleWorkingGuidelinesRpc('studio.guidelines.get', { repoRoot: env.repoRoot }, svcOpts);
+    deepEqual(afterUndo.memoryNotes, []);
     const promptReady = await createMilestoneHandoff({ cascadeId: cid, repoRoot: env.repoRoot, fromTitle: 'Unified Memory', userInitiated: true, promptOnly: true,
       lang: 'en' }, svcOpts);
     expectFields(promptReady, { ok: true, mode: 'prompt_ready', fallbackTitle: 'Unified Memory (cont.)' });
@@ -407,15 +380,15 @@ test('anchor-guard.mjs CLI & fast paths run cleanly with zero node:sqlite loads 
   const parsedSqliteCheck = JSON.parse(sqliteCheck); expectFields(parsedSqliteCheck, { hasGetter: true, sqliteLoads: [] });
 });
 
-test('maga-anchors 4-tool matching handles prefixed MCP tool names, hooks.json matcher & plugin.json metadata', (t) => {
+test('maga-anchors 3-tool matching handles prefixed MCP tool names, hooks.json matcher & plugin.json metadata', (t) => {
   const hooksCfg = readJson(join(REPO, 'studio', 'plugin', 'maga-anchors', 'hooks.json'));
   const postMatcher = hooksCfg['maga-anchors'].PostToolUse[0].matcher, matcherTokens = new Set(postMatcher.split('|'));
   const edits = ['edit_file', 'write_file', 'write_to_file', 'replace_file_content', 'multi_replace_file_content'];
   deepEqual(hooksCfg['maga-anchors'].PreToolUse[0].matcher.split('|'), [...edits, 'run_command']);
   for (const tool of [...edits, 'call_mcp_tool']) ok(matcherTokens.has(tool));
-  equal(matcherTokens.size, edits.length + 1 + 4 * 4);
+  equal(matcherTokens.size, edits.length + 1 + 3 * 4);
   for (const event of ['PreInvocation', 'Stop']) equal(hooksCfg['maga-anchors'][event][0].type, 'command');
-  for (const tool of ['anchor', 'memory_note', 'rule_propose', 'anchor_dismiss']) {
+  for (const tool of ['anchor', 'memory_note', 'anchor_dismiss']) {
     ok(matcherTokens.has(tool)); ok(matcherTokens.has(`mcp_maga-anchors_${tool}`)); ok(matcherTokens.has(`mcp_maga-anchors_maga-anchors_${tool}`));
     ok(matcherTokens.has(`default_api:mcp_maga-anchors_maga-anchors_${tool}`));
     ok(new RegExp(`^(?:${postMatcher})$`).test(`mcp_maga-anchors_maga-anchors_${tool}`));
@@ -515,86 +488,6 @@ test('Corpus replay: external scratch, notes, SSH config & research scripts incu
     equal(evaluateLocksPreToolUse({ hookEventName: 'PreToolUse', conversationId: cid, cwd: ssclRepo, toolCall: { name: 'edit_file', args: { Path: evalAbs } } }, {
       stateDir, pluginDataDir, now: 1_001_000 + 31 * 60 * 1000 }).decision, 'force_ask');
   } finally { fs.rmSync(ssclRepo, { recursive: true, force: true }); fs.rmSync(stateDir, { recursive: true, force: true }); }
-});
-
-test('saveWorkingGuideline blocks direct apply onto Git-tracked rule targets while permitting untracked local rules', async (t) => {
-  const env = makeTempEnv();
-  const { dir: repo, git: runGit } = policyRepo(t);
-  const cid = '5a11b22c-3344-4556-8778-99aabbcc1122';
-  const svcOpts = {
-    homeDir: join(env.root, 'home'),
-    antigravityDir: env.antigravityDir,
-    stateDir: env.stateDir,
-    pluginDataDir: env.pluginDataDir,
-    brainDir: env.brainDir,
-    prefsFile: env.prefsFile,
-    now: Date.parse('2026-12-15T03:00:00.000Z'),
-  };
-  const hookOpts = {
-    antigravityDir: env.antigravityDir,
-    stateDir: env.stateDir,
-    pluginDataDir: env.pluginDataDir,
-    brainDir: env.brainDir,
-    prefsFile: env.prefsFile,
-    now: svcOpts.now,
-  };
-  try {
-    ensureDir(join(repo, '.agents', 'rules'));
-    fs.writeFileSync(join(repo, 'AGENTS.md'), '# Tracked Root\n', 'utf8');
-    fs.writeFileSync(join(repo, '.agents', 'rules', 'ui-pure-dom.md'), '# Tracked UI Rule\n', 'utf8');
-    runGit('add', 'AGENTS.md', '.agents/rules/ui-pure-dom.md');
-    runGit('commit', '-m', 'track root and domain rules');
-
-    for (const target of ['AGENTS.md', '.agents/rules/ui-pure-dom.md']) {
-      const propOut = await handleToolCall('rule_propose', { target, diff: '- Do not dirty tracked main.', why: 'test tracked guard' });
-      const parsed = JSON.parse(propOut.content[0].text);
-      evaluateHookEvent({
-        hookEventName: 'PostToolUse',
-        conversationId: cid,
-        cwd: repo,
-        toolCall: { name: 'mcp_maga-anchors_maga-anchors_rule_propose', args: { target, diff: '- Do not dirty tracked main.', why: 'test tracked guard' } },
-        toolResult: { output: propOut.content[0].text },
-      }, hookOpts);
-      const res = await handleWorkingGuidelinesRpc('studio.guidelines.save', { proposalId: parsed.proposalId, cascadeId: cid, repoRoot: repo }, svcOpts);
-      equal(res.ok, false, `expected tracked target '${target}' to be rejected`);
-      equal(res.error, 'tracked_rule_target_forbidden');
-    }
-
-    equal(fs.readFileSync(join(repo, 'AGENTS.md'), 'utf8'), '# Tracked Root\n');
-    equal(fs.readFileSync(join(repo, '.agents', 'rules', 'ui-pure-dom.md'), 'utf8'), '# Tracked UI Rule\n');
-    equal(runGit('status', '--porcelain').trim(), '');
-    const statusAfterReject = getAnchorsStatus({ cascadeId: cid, repoRoot: repo }, svcOpts);
-    equal(statusAfterReject.pendingProposals.length, 2, 'rejected tracked proposals must remain pending');
-
-    if (process.platform === 'darwin' || process.platform === 'win32') {
-      const mixedCaseRes = await handleWorkingGuidelinesRpc('studio.guidelines.save', {
-        target: '.agents/rules/UI-Pure-Dom.md',
-        diff: '- Must not bypass tracked guard via case mismatch.',
-        why: 'case-insensitive fs guard',
-        cascadeId: cid,
-        repoRoot: repo,
-      }, svcOpts);
-      equal(mixedCaseRes.ok, false, 'case-mismatched tracked target must be rejected on case-insensitive filesystems');
-      equal(mixedCaseRes.error, 'tracked_rule_target_forbidden');
-      equal(fs.readFileSync(join(repo, '.agents', 'rules', 'ui-pure-dom.md'), 'utf8'), '# Tracked UI Rule\n');
-    }
-
-    const localTarget = '.agents/rules/local-notes.md';
-    const localProp = await handleToolCall('rule_propose', { target: localTarget, diff: '- Keep personal workflow notes local.', why: 'local workflow' });
-    const parsedLocal = JSON.parse(localProp.content[0].text);
-    evaluateHookEvent({
-      hookEventName: 'PostToolUse',
-      conversationId: cid,
-      cwd: repo,
-      toolCall: { name: 'mcp_maga-anchors_maga-anchors_rule_propose', args: { target: localTarget, diff: '- Keep personal workflow notes local.', why: 'local workflow' } },
-      toolResult: { output: localProp.content[0].text },
-    }, hookOpts);
-    const localRes = await handleWorkingGuidelinesRpc('studio.guidelines.save', { proposalId: parsedLocal.proposalId, cascadeId: cid, repoRoot: repo }, svcOpts);
-    expectFields(localRes, { ok: true, status: 'applied', target: localTarget });
-    match(fs.readFileSync(join(repo, '.agents', 'rules', 'local-notes.md'), 'utf8'), /Keep personal workflow notes local/);
-  } finally {
-    env.cleanup();
-  }
 });
 
 test('memory_note deduplicates MEMORY.md by canonical topic/path preserving descriptions, and undo removes only exact topic links', async () => {
@@ -715,6 +608,27 @@ test('Project AC4: duplicate writes across sessions leave the journal, index and
   equal(readJson(join(env.pluginDataDir, 'writer2.json')).memoryRejectCount, 1);
   match(pre('writer2', 1).injectSteps[0].systemMessage.systemMessage, /Memory Notice\]\n- duplicate/);
   deepEqual(pre('writer2', 2), {});
+});
+
+test('Project docs RPC retains the newest 40 snapshots across rules and memory without pruning Why-Pin', async t => {
+  const { env, repoRoot } = projectFixture(t);
+  const dir = join(env.stateDir, 'rule-snapshots');
+  ensureDir(dir);
+  fs.writeFileSync(join(dir, 'AGENTS.md-1.md'), 'pinned');
+  writeJson(join(dir, 'other.json'), { keep: true });
+  const names = [];
+  for (let i = 0; i < 43; i++) {
+    const bucket = i % 2 ? 'rules' : 'memory';
+    const doc = { repoRoot, relPath: '.agents/' + bucket + '/guide.md' };
+    const { hash } = await handleProjectDocRpc('project.doc.read', doc, env);
+    const now = 98 + i;
+    const saved = await handleProjectDocRpc('project.doc.save', { ...doc, baseHash: hash, content: String(i) }, { ...env, now });
+    equal(saved.ok, true);
+    names.push('doc-' + bucket + '-guide-' + now + '.json');
+  }
+  deepEqual(fs.readdirSync(dir).sort(), [...names.slice(-40), 'AGENTS.md-1.md', 'other.json'].sort());
+  equal(readJson(join(dir, names.at(-1))).prevContent, '40');
+  equal(fs.readFileSync(join(dir, 'AGENTS.md-1.md'), 'utf8'), 'pinned');
 });
 
 test('Project docs RPC: read/save allowlists .agents/{rules,memory}, enforces baseHash concurrency, rejects AGENTS.md/symlinks/>64KB, and mounts pure-MD memory index', async t => {
