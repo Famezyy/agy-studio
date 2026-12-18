@@ -212,12 +212,17 @@ test('[claudeUxOverviewPanel] enhances right Overview panel with Google Blue Use
     });
     await delay(40); const panel = doc.querySelector('[data-testid="overview-panel"]'); const sec = doc.getElementById('ag-claude-ov-sections');
     assert.equal(panel.getAttribute('data-ag-ov-enhanced'), '1');
-    assert.ok(doc.querySelector('[data-ag-ov-shortcuts="1"]'), 'native shortcuts marked as compact grid');
+    assert.ok(panel.querySelector('[data-ag-ov-shortcuts="1"] > [data-testid="overview-panel-row-terminal"]'));
+    const bar = panel.querySelector('#ag-ov-quick-bar[data-maga-own="1"][data-ag-i18n-ignore="1"]');
+    assert.equal(bar.nextElementSibling, sec);
+    assert.deepEqual(Array.from(bar.querySelectorAll('.ag-ov-quick-grid > button.ag-ov-quick-btn[type="button"]'), el => el.textContent),
+      ['Outline', 'Thinking', 'Terminal', 'Export']);
     assert.ok(doc.querySelector('[data-ag-ov-native-artifact="1"]'), 'native Artifact block promoted to order:1');
     assert.ok(doc.querySelector('[data-ag-ov-native-tail="1"]'), 'native background tasks marked as tail');
     assert.ok(sec && sec.parentElement.lastElementChild === sec, 'custom sections appended safely as last DOM child');
     const txt = sec.textContent || '';
-    for (const pattern of [/DemoProj/, /Global \+ Project \+ Plugin · 3/, /440k/, /3\.2k/, /99%/, /30 turns · 161 calls/, /Google AI Pro/, /35% used/, /41% used/]) assert.match(txt, pattern);
+    for (const pattern of [/DemoProj/, /440k/, /3\.2k/, /99%/, /30 turns · 161 calls/, /Google AI Pro/, /35% used/, /41% used/]) assert.match(txt, pattern);
+    assert.doesNotMatch(txt, /AGENTS\.md|Memory \/ Rules/);
     assert.equal(sec.querySelector('[data-ov-card="sidechats"]'), null, 'duplicate custom sidechats card removed in favor of native Overview Subagents');
     assert.equal(txt.includes('Atlassian'), false, 'Connectors card starts collapsed by default');
     const quotaBoxes = sec.querySelectorAll('.ag-ov-quota-box');
@@ -231,6 +236,7 @@ test('[claudeUxOverviewPanel] enhances right Overview panel with Google Blue Use
     assert.ok(sec.querySelector('.ag-ov-time-cursor'), 'elapsed time cursor rendered');
     sec.querySelector('[data-ag-ov-collapse="connectors"]').click();
     assert.match(sec.textContent || '', /Atlassian/, 'clicking Connectors header expands list');
+    assert.doesNotMatch(sec.textContent, /AGENTS\.md|Memory \/ Rules/);
     const modelBtn = doc.querySelector('button[data-testid="model-selector-trigger"]'); modelBtn.textContent = 'Claude Sonnet 4.5';
     await delay(120); const boxesAfterSwitch = sec.querySelectorAll('.ag-ov-quota-box');
     const primaryTitleAfterSwitch = boxesAfterSwitch[0]?.querySelector('.ag-ov-qtitle')?.textContent || '';
@@ -239,9 +245,134 @@ test('[claudeUxOverviewPanel] enhances right Overview panel with Google Blue Use
     assert.match(boxesAfterSwitch[1]?.querySelector('.ag-ov-qtitle')?.textContent || '', /Gemini/, 'Gemini remains promoted as full quota box when Claude is active');
     window.__agyStudio.dispose();
     assert.equal(doc.getElementById('ag-claude-ov-sections'), null, 'teardown removes overview sections cleanly');
+    assert.equal(doc.getElementById('ag-ov-quick-bar'), null);
     assert.equal(panel.hasAttribute('data-ag-ov-enhanced'), false, 'teardown removes enhanced marker');
     assert.equal(doc.querySelector('[data-ag-ov-native-artifact]'), null, 'teardown removes artifact marker');
   } finally { window.close(); }
+});
+
+test('[Overview quick bar] syncs Thinking, opens Terminal, jumps via Outline and exports Markdown', async t => {
+  const { window, doc } = desktop(`<!doctype html><title>Fallback - Antigravity</title><body>
+    <div class="bg-sidebar"></div>
+    <main data-testid="conversation-view">
+      <div data-testid="user-input-step">Outside viewport</div>
+      <div data-testid="autoscroll-viewport">
+        <button data-testid="load-older-messages-button">Older</button>
+        <div data-testid="user-input-step"><span data-testid="user-message-content">First   question</span><button>Edit</button></div>
+        <div data-testid="agent-response"><div data-testid="thinking-collapsible-trigger">Thinking noise</div>
+          <div data-testid="worked-for-collapsible">Timing noise</div><div data-testid="planner-response-text">First answer</div>
+          <div data-testid="cascade-system-message-toolbar">Toolbar noise</div><button>Copy</button></div>
+        <div data-testid="user-input-step"><span data-testid="user-message-content">Second question</span></div>
+        <div data-testid="planner-response-text">Second answer<span data-testid="user-message-actions">Action noise</span></div>
+      </div>
+    </main>
+    <aside data-testid="overview-panel"><div class="overflow-y-auto">
+      <div><button data-testid="overview-panel-row-terminal" aria-expanded="false">Terminal</button></div>
+    </div></aside></body>`, { url: 'http://127.0.0.1/c/chat', pretendToBeVisual: true, runScripts: 'outside-only' });
+  t.after(() => { window.__agyStudio?.dispose(); window.close(); });
+  const find = selector => doc.querySelector(selector);
+  const tile = name => find('[data-ov-quick="' + name + '"]');
+  const style = doc.createElement('style');
+  style.textContent = fs.readFileSync(path.join(REPO, 'studio/styles/overview-panel.css'), 'utf8');
+  doc.head.appendChild(style);
+  const sidebarStore = { getState: () => ({
+    sidebarProjects: { projects: [{ id: 'proj', name: 'Demo', folderUris: ['file:///tmp/demo'] }] },
+    trajectorySummaries: { summaries: { chat: { annotations: { title: 'Plan / Review' }, projectId: 'proj' } } },
+  }), subscribe: () => () => {} };
+  find('.bg-sidebar').__reactFiber$sidebar = { memoizedProps: { sidebarStore } };
+  let markdown, scroll;
+  const downloads = [], blobs = [], revoked = [];
+  Object.defineProperty(window.navigator, 'clipboard', { value: { async writeText(text) { markdown = text; } } });
+  window.URL.createObjectURL = blob => 'blob:' + blobs.push(blob);
+  window.URL.revokeObjectURL = url => revoked.push(url);
+  doc.addEventListener('click', event => {
+    if (!event.target.matches('a[download]')) return;
+    event.preventDefault();
+    downloads.push(event.target.download);
+  });
+  window.__AG_ENABLE_TEST_HOOKS__ = true;
+  window.ctx = { modules: { i18n: false, claudeUxOverviewPanel: true } };
+  window.eval(customJsSrc);
+  window.__t.syncStepStream();
+  assert.equal(window.getComputedStyle(find('[data-ag-ov-shortcuts]')).display, 'none');
+  assert.equal(window.getComputedStyle(find('.ag-ov-quick-grid')).display, 'grid');
+  assert.equal(window.getComputedStyle(tile('outline')).height, '46px');
+  const thinking = tile('thinking');
+  assert.equal(thinking.title, 'Show thinking (hidden)');
+  thinking.click();
+  assert.equal(window.__agyStudioPrefs.get().hideThinkingProse, false);
+  assert.equal(doc.documentElement.dataset.agyShowThinking, '1');
+  assert.equal(thinking.dataset.active, '1');
+  assert.equal(thinking.getAttribute('aria-pressed'), 'true');
+  assert.equal(thinking.title, 'Hide thinking (shown)');
+  window.__agyStudioPrefs.patch({ hideThinkingProse: true }, { skipDaemon: true });
+  assert.equal(thinking.dataset.active, '0');
+  assert.equal(thinking.getAttribute('aria-pressed'), 'false');
+  assert.equal(doc.documentElement.hasAttribute('data-agy-show-thinking'), false);
+
+  const native = find('[data-testid="overview-panel-row-terminal"]');
+  native.onclick = () => native.setAttribute('aria-expanded', 'true');
+  tile('terminal').click();
+  assert.equal(native.getAttribute('aria-expanded'), 'true');
+  assert.equal(tile('terminal').dataset.active, '1');
+  const vp = find('[data-testid="autoscroll-viewport"]');
+  const [first, second] = vp.querySelectorAll('[data-testid="user-input-step"]');
+  first.scrollIntoView = options => { scroll = options; };
+  tile('outline').click();
+  assert.equal(tile('outline').getAttribute('aria-pressed'), 'true');
+  assert.ok(find('.ag-ov-quick-grid + .ag-ov-outline-drawer'));
+  const items = Array.from(doc.querySelectorAll('.ag-ov-outline-item'));
+  assert.deepEqual(items.map(el => el.textContent), ['1First question', '2Second question']);
+  items[0].click();
+  assert.deepEqual({ ...scroll }, { behavior: 'smooth', block: 'center' });
+  assert.equal(first.dataset.agOvTurnFlash, '1');
+  items[1].click();
+  assert.equal(first.dataset.agOvTurnFlash, undefined);
+  assert.equal(second.dataset.agOvTurnFlash, '1');
+  tile('outline').click();
+  assert.equal(find('.ag-ov-outline-drawer'), null);
+
+  tile('export').click();
+  const save = await waitFor(() => find('#ag-projects-float-toast .ag-proj-toast-act'));
+  assert.match(markdown, /^# Plan \/ Review\n\nProject: Demo · Date: .+\n\n/);
+  assert.equal(markdown.slice(markdown.indexOf('## Prompt')),
+    '## Prompt 1\n\nFirst question\n\n### Response\n\nFirst answer\n\n## Prompt 2\n\nSecond question\n\n### Response\n\nSecond answer\n');
+  assert.ok(find('[data-testid="agent-response"] button'), 'export leaves native controls intact');
+  assert.match(save.parentElement.textContent, /Copied Markdown \(2 turns\)/);
+  assert.equal(save.textContent, 'Save .md');
+  assert.equal(downloads.length, 0);
+  save.click();
+  assert.deepEqual(downloads, ['Plan-Review.md']);
+  assert.equal(blobs[0].type, 'text/markdown;charset=utf-8');
+  assert.equal(blobs[0].size, Buffer.byteLength(markdown));
+  window.navigator.clipboard.writeText = async () => { throw new Error('Clipboard denied'); };
+  tile('export').click();
+  await waitFor(() => find('#ag-projects-float-toast')?.textContent === 'Downloaded Markdown (2 turns)');
+  assert.deepEqual(downloads, ['Plan-Review.md', 'Plan-Review.md']);
+  assert.deepEqual(revoked, ['blob:1', 'blob:2']);
+  assert.equal(find('a[download]'), null);
+
+  tile('outline').click();
+  const older = find('[data-testid="load-older-messages-button"]');
+  older.onclick = () => older.replaceWith(first.cloneNode(true));
+  find('.ag-ov-outline-older').click();
+  await waitFor(() => doc.querySelectorAll('.ag-ov-outline-item').length === 3);
+  find('.ag-ov-outline-item').click();
+  const highlighted = find('[data-ag-ov-turn-flash]');
+  assert.ok(highlighted);
+  native.remove();
+  window.history.pushState({}, '', '/c/next');
+  window.__t.syncStepStream();
+  assert.equal(find('.ag-ov-outline-drawer'), null);
+  assert.equal(highlighted.hasAttribute('data-ag-ov-turn-flash'), false);
+  assert.equal(tile('outline').dataset.active, '0');
+  assert.equal(tile('terminal').disabled, true);
+  vp.replaceChildren();
+  tile('outline').click();
+  assert.equal(find('.ag-ov-outline-empty').textContent, 'No prompts in this chat yet');
+  tile('export').click();
+  assert.equal(find('#ag-projects-float-toast').textContent, 'Nothing to export in this chat');
+  assert.equal(downloads.length, 2);
 });
 
 test('[v3.1.4 · v2.34 Models i18n & Clean Titlebar] omits titlebar theme pill, localizes Models/Quota strings, and exposes whitelisted executor roles via bridge', async () => {

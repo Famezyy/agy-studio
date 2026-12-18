@@ -362,10 +362,10 @@ test('worktree UI (Topbar, #agy-wt-menu, chat badges) & compiled Overview + Side
     const confirmDel = menuForDel.querySelector(`[data-ag-wt-remove-confirm="${wt2Path}"]`); ok(confirmDel); confirmDel.click(); await settle(40);
     ok(rpcCalls.some((c) => c.action === 'git.worktree.remove' && c.payload?.worktreePath === wt2Path)); projMod.openProjectsView('proj-maga'); await settle(40);
     const view = d.getElementById('ag-claude-projects-view');
-    equal(view.dataset.agProjView, 'machines');
-    const project = view.querySelector('[data-machine-id="local"] [data-ag-proj-id="proj-maga"]');
-    equal(d.activeElement, project.querySelector('.ag-proj-toggle'));
-    equal(project.querySelector('[data-ag-chat-id]').dataset.agChatId, cid);
+    equal(view.dataset.agProjView, 'hub');
+    const room = view.querySelector('.ag-hub-room'); ok(room);
+    equal(room.querySelector('.ag-pd-switcher')?.selectedOptions?.[0]?.textContent?.trim(), 'MAGA');
+    equal(room.querySelector('.ag-pd-chat-row')?.dataset.cid, cid);
     equal(d.getElementById('agy-wt-menu'), null);
     equal(projMod.getConversationBranchBadge(cid), 'feat/wt-1');
     ok(scheduledSidebars >= 1);
@@ -430,7 +430,9 @@ test('worktree UI (Topbar, #agy-wt-menu, chat badges) & compiled Overview + Side
     bw.eval(built.code); bw.__agyStudio.renderMetrics({ cascadeId: cidOvA, hasData: false, inlineHtml: '', tooltipHtml: '' }); await settle(60);
     const ovSec = bd.getElementById('ag-claude-ov-sections'); ok(ovSec); equal(ovSec.querySelector('.ag-ov-wt-tag')?.textContent.trim(), 'wt');
     match(ovSec.querySelector('.ag-ov-git-pill')?.textContent || '', /feat\/ov-wt/);
-    equal(ovSec.querySelector('[data-ag-ov-action="copy-path"]')?.getAttribute('title'), wtDir); ok(ovSec.querySelector('[data-ag-ov-action="edit-rules"]'));
+    equal(ovSec.querySelector('[data-ag-ov-action="copy-path"]')?.getAttribute('title'), wtDir);
+    equal(ovSec.querySelector('[data-ag-ov-action="edit-rules"]'), null);
+    ok(bd.getElementById('ag-ov-quick-bar'));
     bw.history.pushState(null, '', `/c/${cidOvB}`); bw.__agyStudio.renderMetrics({ cascadeId: cidOvB, hasData: false, inlineHtml: '', tooltipHtml: '' });
     await settle(60); ok(ovCalls.some((c) => c.action === 'studio.overview.get' && c.payload?.cid === cidOvA));
     ok(ovCalls.some((c) => c.action === 'studio.overview.get' && c.payload?.cid === cidOvB)); equal(ovSec.querySelector('.ag-ov-wt-tag'), null);

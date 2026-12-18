@@ -540,17 +540,22 @@ test('Cockpit search, Room drill-down, project chat creation and conversation na
   assert.equal(view.querySelector('.ag-proj-empty').textContent, 'No matching projects or chats');
   assert.deepEqual(cards('quotATION'), ['Quotation']);
   view.querySelector('.ag-hub-card').click();
-  assert.equal(search.hidden, true);
-  assert.equal(view.querySelector('.ag-ledger-header h2').textContent, 'Quotation');
-  assert.equal(view.querySelector('.ag-ledger-entry').dataset.cid, 'c-101');
-  view.querySelector('.ag-ledger-header button').click();
-  assert.equal(search.hidden, false);
+  assert.ok(view.querySelector('.ag-proj-tools[hidden]'));
+  assert.equal(view.querySelector('.ag-pd-switcher').selectedOptions[0].textContent, 'Quotation');
+  assert.equal(view.querySelector('.ag-pd-chat-row').dataset.cid, 'c-101');
+  view.querySelector('.ag-pd-back').click();
+  assert.equal(view.querySelector('.ag-proj-tools').hidden, false);
   assert.equal(search.value, 'quotATION');
   assert.equal(view.querySelectorAll('.ag-hub-card').length, 1);
   assert.equal(cards('').length, 3);
   view.querySelector('.ag-hub-card[data-instance-key="local::p-1"]').click();
-  const roomButton = (region, label) => [...region.querySelectorAll('button')].find(el => el.textContent === label);
-  roomButton(view.querySelector('.ag-ledger-header'), '+ New chat').click();
+  const composer = view.querySelector('.ag-pd-composer-input');
+  const send = view.querySelector('.ag-pd-send-btn');
+  assert.equal(send.disabled, true);
+  composer.value = 'Review the quotation';
+  composer.dispatchEvent(new h.window.Event('input', { bubbles: true }));
+  assert.equal(send.disabled, false);
+  send.click();
   assert.equal(view.dataset.open, 'false');
   assert.equal(h.byId('ag-claude-projects-view'), null);
   assert.ok(dispatched.some(a => a && a.type === 'newConvoResourceSelector/setLastSelectedProject' && a.payload === 'p-1'), 'dispatches setLastSelectedProject(p-1)');
@@ -567,7 +572,7 @@ test('Cockpit search, Room drill-down, project chat creation and conversation na
   const reopened = h.byId('ag-claude-projects-view');
   assert.equal(reopened.dataset.agProjView, 'hub');
   reopened.querySelector('.ag-hub-card[data-instance-key="local::p-1"]').click();
-  reopened.querySelector('.ag-ledger-entry[data-cid="c-101"]').click();
+  reopened.querySelector('.ag-pd-chat-row[data-cid="c-101"]').click();
   assert.equal(reopened.dataset.open, 'false', 'Projects overlay closes when opening a chat');
   assert.ok(navigated.some(n => JSON.stringify(n).includes('c-101')), 'navigated directly to project conversation c-101'); h.dispose();
   assert.equal(h.byId('ag-claude-projects-nav-btn'), null, 'nav button removed on dispose');
@@ -622,11 +627,11 @@ test('compact Recents above native sidebar: shows four or eight project & standa
   await h.microtasks(); const view = h.byId('ag-claude-projects-view');
   assert.equal(view.dataset.open, 'true');
   assert.equal(view.dataset.agProjView, 'hub');
-  assert.equal(view.querySelector('.ag-ledger-header h2').textContent, '前端工程重构');
-  assert.equal(view.querySelector('#ag-proj-search-input').hidden, true);
-  assert.deepEqual(Array.from(view.querySelectorAll('.ag-ledger-entry'), el => el.dataset.cid).sort(),
+  assert.equal(view.querySelector('.ag-pd-switcher').selectedOptions[0].textContent, '前端工程重构');
+  assert.ok(view.querySelector('.ag-proj-tools[hidden]'));
+  assert.deepEqual(Array.from(view.querySelectorAll('.ag-pd-chat-row'), el => el.dataset.cid).sort(),
     [1, 3, 5, 7, 9].map(n => 'c-' + n));
-  view.querySelector('.ag-ledger-header button').click();
+  view.querySelector('.ag-pd-back').click();
   assert.ok(view.querySelector('.ag-hub-card[data-instance-key="local::p-web"]'));
   rows[0].querySelector('[data-ag-recent-menu="c-1"]').click(); h.find('#ag-recent-row-menu [data-ag-rm-act="rename"]').click();
   await settle(h); const renameInput = sec.querySelector('[data-ag-recent-rename-input="c-1"]');
@@ -806,7 +811,7 @@ test('project <-> conversation relationship: machine switching, pending badge, s
   assert.equal(pdView?.getAttribute('data-open'), 'true', 'clicking project capsule opens Command Center');
   assert.equal(h.byId('agy-conv-project-bar'), null, 'hides conversation topbar while Command Center overlay is open');
   assert.equal(pdView.dataset.agProjView, 'hub');
-  assert.equal(pdView.querySelector('.ag-ledger-header h2').textContent, 'MAGA');
+  assert.equal(pdView.querySelector('.ag-pd-switcher').selectedOptions[0].textContent, 'MAGA');
   assert.equal(pdView.querySelector('.ag-hub-decisions'), null, 'hides empty decision strip when room has no blockers');
   h.byId('ag-claude-projects-nav-btn').click(); await settle(h);
   assert.equal(h.byId('ag-claude-projects-view'), null);

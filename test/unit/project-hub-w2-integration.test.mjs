@@ -517,14 +517,14 @@ test('W10 light and dark layouts share the workbench grid and compact rows', t =
     assert.equal(computed('.ag-hub-room').maxWidth, 'none');
     assert.equal(computed('.ag-hub-room').paddingRight, '14px');
     assert.equal(computed('.ag-pd-columns').display, 'grid');
-    assert.equal(computed('.ag-pd-columns').gridTemplateColumns, 'minmax(0px, 1fr) minmax(300px, 344px)');
+    assert.equal(computed('.ag-pd-columns').gridTemplateColumns, 'minmax(0px, 1fr) minmax(296px, 304px)');
     assert.equal(computed('.ag-pd-columns').gap, '24px');
     assert.equal(computed('.ag-pd-main').gap, '18px');
     assert.equal(computed('.ag-pd-main').maxWidth, '860px');
     assert.equal(computed('.ag-pd-side').gap, '14px');
     assert.equal(computed('.ag-pd-side').position, 'sticky');
     assert.equal(computed('.ag-pd-side').overflowY, 'auto');
-    assert.equal(computed('.ag-pd-side').maxWidth, '344px');
+    assert.equal(computed('.ag-pd-side').maxWidth, '304px');
     assert.notEqual(computed('.ag-pd-side').scrollbarGutter, 'stable');
     assert.equal(computed('.ag-pd-env-card').borderRadius, '12px');
     assert.equal(computed('.ag-pd-rules-card').borderRadius, '12px');

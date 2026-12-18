@@ -411,7 +411,7 @@ html[data-ag-projects-open="true"] body button[data-testid="toggle-aux-sidebar"]
   padding: 16px 14px 40px clamp(18px, 2.6vw, 34px); gap: 16px;
 }
 #ag-claude-projects-view .ag-pd-columns {
-  display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 344px); gap: 24px; align-items: start;
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(296px, 304px); gap: 24px; align-items: start;
 }
 #ag-claude-projects-view .ag-pd-columns[data-single="true"] {
   grid-template-columns: minmax(0, 860px); justify-content: center;
@@ -421,7 +421,7 @@ html[data-ag-projects-open="true"] body button[data-testid="toggle-aux-sidebar"]
   width: 100%; max-width: 860px; justify-self: center;
 }
 #ag-claude-projects-view .ag-pd-side {
-  display: flex; flex-direction: column; gap: 14px; min-width: 0; width: 100%; max-width: 344px;
+  display: flex; flex-direction: column; gap: 14px; min-width: 0; width: 100%; max-width: 304px;
   position: sticky; top: 16px; max-height: calc(100vh - var(--ag-proj-top, 0px) - 32px);
   overflow-y: auto; overscroll-behavior: contain; padding-inline-end: 2px; padding-bottom: 16px;
   box-sizing: border-box; scrollbar-width: thin; scrollbar-color: rgb(128 128 124 / 28%) transparent;

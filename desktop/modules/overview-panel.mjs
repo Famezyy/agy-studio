@@ -2,14 +2,15 @@
 import {
   consumeAction, appendNode, bindEvent, dropAttr, elementById, findOne, hasAttr, nearest, newElement, pageElement,
   pageElements, readAttr, stopEvent, unbindEvent, writeAttr, actionButton, classDiv, classSpan, setAttr,
-  ATTR_AG_HAS_DETAIL, ATTR_AG_I18N_IGNORE, ATTR_ARIA_HIDDEN, ATTR_STATE, ATTR_TESTID, EVENT_OVERVIEW_RENDERED,
-  SEL_BUTTON_MODEL_SELECTOR_TRIGGER, SEL_BUTTON_OVERVIEW_PANEL_ROW_REVIEW, SEL_OVERVIEW_PANEL, UI_AG_CLAUDE_OV_SECTIONS,
+  ATTR_AG_I18N_IGNORE, ATTR_ARIA_HIDDEN, ATTR_STATE, EVENT_OVERVIEW_RENDERED,
+  SEL_BUTTON_MODEL_SELECTOR_TRIGGER, SEL_OVERVIEW_PANEL, UI_AG_CLAUDE_OV_SECTIONS, UI_AG_OV_QUICK_BAR,
   UI_AG_OV_CARD, UI_AG_OV_CARD_BODY, UI_AG_OV_CARD_HDR, UI_AG_OV_HDR_TOGGLE, UI_AG_OV_MUTED_AG_OV_TABULAR,
   UI_AG_OV_SPINNING, setChildren, strokeSvg, renderIcon,
 } from '../core/dom.mjs';
 import { loadJson, saveJson, asList, asText, isArray, isCallable, isFiniteNumber, isString, lowerText, trimText, isRecord, summariesOf, summaryGet } from '../core/env.mjs';
 import { rpcReady } from '../core/ui-helpers.mjs';
 import { isRemoteCascadeId, toSafeTokenCount } from '../../studio/shared/context-limit.mjs';
+import { createOverviewQuickBar } from './overview-quick-bar.mjs';
 import { contextMessage, quotaLabels, sortBuckets } from './quota-popover.mjs';
 import { desktopRpc } from '../../studio/shared/rpc-client.mjs';
 import { createDomKit } from '../../studio/shared/dom-kit.mjs';
@@ -36,13 +37,15 @@ export function createOverviewPanelModule(rt, metricsQuota) {
   const decodeFileUriToPath = (...args) => rt.projects?.decodeFileUriToPath?.(...args) || '';
   const formatShortHomePath = (...args) => rt.projects?.formatShortHomePath?.(...args) || '';
   const showProjectsFloatingNotice = (...args) => rt.projects?.showProjectsFloatingNotice?.(...args);
-  const openProjectInstructionsModal = (...args) => rt.projects?.openProjectInstructionsModal?.(...args);
   const openProjectsView = (...args) => rt.projects?.openProjectsView?.(...args);
 
-  // Append #ag-claude-ov-sections after native shortcuts and artifacts so React retains its children.
+  const quickBar = createOverviewQuickBar(rt, {
+    getActiveCascadeId, resolveActiveOverviewWorkspace, showNotice: showProjectsFloatingNotice,
+  });
+
   const OV_COLLAPSE_STORAGE_KEY = 'ag_claude_ov_collapse_v2';
   const OV_DEFAULT_OPEN = {
-    environment: true, context: true, quota: true, otherPools: true, connectors: false, invMemory: false,
+    environment: true, context: true, quota: true, otherPools: true, connectors: false,
     invSkills: false, invAgents: false, connectorsExtra: false,
   };
   const persisted = loadJson(OV_COLLAPSE_STORAGE_KEY);
@@ -226,13 +229,6 @@ export function createOverviewPanelModule(rt, metricsQuota) {
           () => showProjectsFloatingNotice(L('已复制工作区路径', 'Workspace path copied')), () => {}
         );
       }
-    } else if (action === 'edit-rules') {
-      if (ws.project && ws.project.dirPath) { openProjectInstructionsModal(ws.project); } else {
-        const globalPath = readAttr(actionEl, 'data-path') || '';
-        if (globalPath && rpcReady()) {
-          desktopRpc.host.file.reveal({ targetPath: globalPath, dirPath: '' }, { timeoutMs: 5000 });
-        }
-      }
     } else if (action === 'compact') {
       if (!actionEl.disabled) { ovCompactMemo = { ts: 0, key: '', status: 'idle' }; triggerConversationCompact(); }
     } else if (action === 'refresh-quota') {
@@ -309,15 +305,9 @@ export function createOverviewPanelModule(rt, metricsQuota) {
     const gitChangedFiles = Number(git?.changedFiles) || 0;
     const gitBranch = isString(git?.branch) ? git.branch : '';
     const dirName = ws.project?.name || (snap?.workspace?.name) || '';
-    const rulesList = (isArray(snap?.rules) && snap.rules) || [];
-    const hasGlobalRule = rulesList.some((r) => r.scope === 'global');
-    const hasProjRule = rulesList.some((r) => r.scope === 'project');
-    const hasPluginRule = rulesList.some((r) => r.scope === 'plugin');
-    const globalRulePath = (rulesList.find((r) => r.scope === 'global') || {}).path || '';
-    const canEditRules = Boolean(ws.project?.dirPath || globalRulePath);
     const envSig = [
       langKey, ovCollapseState.environment ? 1 : 0, FEAT.projects ? 1 : 0, FILE_MANAGER_EN || '',
-      ws.dirPath || '', ws.project?.id || '', ws.project?.dirPath || '', dirName, effectiveDir, isWt ? 1 : 0, gitBranch, gitAdded, gitDeleted, gitChangedFiles, rulesList.length, hasGlobalRule ? 1 : 0, hasProjRule ? 1 : 0, hasPluginRule ? 1 : 0, globalRulePath, canEditRules ? 1 : 0,
+      ws.dirPath || '', ws.project?.id || '', ws.project?.dirPath || '', dirName, effectiveDir, isWt ? 1 : 0, gitBranch, gitAdded, gitDeleted, gitChangedFiles,
     ].join('|');
 
     /* ---- Context derived live metrics ---- */
@@ -393,8 +383,7 @@ export function createOverviewPanelModule(rt, metricsQuota) {
     const shownConns = ovCollapseState.connectorsExtra ? connList : connList.slice(0, 5);
     const hiddenConnCount = Math.max(0, connList.length - 5);
     const connSig = [
-      langKey, ovCollapseState.connectors ? 1 : 0, ovCollapseState.invMemory ? 1 : 0, ovCollapseState.invSkills ? 1 : 0, ovCollapseState.invAgents ? 1 : 0, ovCollapseState.connectorsExtra ? 1 : 0,
-      rulesList.map((r) => `${r.scope}:${r.label || ''}:${r.path || ''}`).join(','),
+      langKey, ovCollapseState.connectors ? 1 : 0, ovCollapseState.invSkills ? 1 : 0, ovCollapseState.invAgents ? 1 : 0, ovCollapseState.connectorsExtra ? 1 : 0,
       skillsData.total, skillsData.items.slice(0, 12).map((s) => `${s.name || ''}:${s.path || ''}`).join(','),
       agentsData.total, agentsData.items.map((a) => `${a.name || ''}:${a.path || ''}`).join(','), connList.length, shownConns.map((c) => c.name || c.id || '').join(','),
     ].join('|');
@@ -420,8 +409,6 @@ export function createOverviewPanelModule(rt, metricsQuota) {
               classSpan(kh, 'ag-ov-row-title', null, dirName)),
             classSpan(kh, 'ag-ov-mono-muted', null, shortDir))
         : classDiv(kh, 'ag-ov-empty-inline ag-ov-env-pad', null, L('未绑定项目目录', 'No workspace folder bound'));
-      const scopeParts = [hasGlobalRule && L('全局', 'Global'), hasProjRule && L('项目', 'Project'), hasPluginRule && L('插件', 'Plugin')].filter(Boolean);
-      const ruleSummary = scopeParts.length ? `${scopeParts.join(' + ')} · ${L(`${rulesList.length} 份`, String(rulesList.length))}` : L('未配置', 'None');
       return kh('section', { className: UI_AG_OV_CARD, 'data-ov-card': 'environment' },
         classDiv(kh, UI_AG_OV_CARD_HDR, null,
           actionButton(kh, { className: UI_AG_OV_HDR_TOGGLE, 'data-ag-ov-collapse': 'environment' }, buildOvChevronSvg(ovCollapseState.environment, doc), kh('span', null, L('工作环境', 'Environment'))),
@@ -434,13 +421,7 @@ export function createOverviewPanelModule(rt, metricsQuota) {
               strokeSvg(13, [['rect', { x: 1.8, y: 2.5, width: 12.4, height: 8.5, rx: 1.4 }], 'M5.5 13.5h5M8 11v2.5'], { 'stroke-width': '1.4', 'stroke-linejoin': null }, '0 0 16 16', doc),
               kh('span', null, L('本机工作区', 'This computer'))),
             gitPillEl),
-          folderRowEl,
-          classDiv(kh, 'ag-ov-rule-pill', null,
-            classSpan(kh, UI_AG_OV_ROW_LEFT, null,
-              strokeSvg(13, ['M4 2h5.2l3.3 3.3V14H4V2z', 'M9 2v3.5h3.5M6 8.5h4M6 11h3'], { 'stroke-width': '1.4', 'stroke-linejoin': null }, '0 0 16 16', doc),
-              classSpan(kh, 'ag-ov-mono', null, 'AGENTS.md'),
-              classSpan(kh, 'ag-ov-muted ag-ov-trunc', null, ruleSummary)),
-            canEditRules && actionButton(kh, { className: 'ag-ov-mini-btn', 'data-ag-ov-action': 'edit-rules', 'data-path': globalRulePath }, ws.project && ws.project.dirPath ? L('编辑', 'Edit') : L('查看', 'Open')))));
+          folderRowEl));
     };
 
     /* ---- 2. Context Card (T3 Style, zero-churn in-place live patching) ---- */
@@ -591,11 +572,6 @@ export function createOverviewPanelModule(rt, metricsQuota) {
           classSpan(kh, UI_AG_OV_MUTED_AG_OV_TABULAR, null, L(`${connList.length} MCP · ${skillsData.total} 技能`, `${connList.length} MCP · ${skillsData.total} Skills`))),
         ovCollapseState.connectors && kh('div', { className: 'ag-ov-card-body ag-ov-conn-wrap' },
           classDiv(kh, 'ag-ov-inv-group', null,
-            invToggle('invMemory', L('记忆与规则', 'Memory / Rules'), rulesList.length),
-            ovCollapseState.invMemory && classDiv(kh, UI_AG_OV_INV_ITEMS, null,
-              rulesList.length > 0
-                ? rulesList.map((r) => actionButton(kh, { className: UI_AG_OV_INV_LINK, 'data-ag-ov-action': r.scope === 'project' ? 'edit-rules' : KEY_REVEAL_PATH, 'data-path': r.path }, r.label))
-                : classDiv(kh, UI_AG_OV_EMPTY_INLINE, null, L('暂无规则文件', 'No rule files'))),
             invToggle('invSkills', L('技能清单', 'Skills'), skillsData.total),
             ovCollapseState.invSkills && classDiv(kh, UI_AG_OV_INV_ITEMS, null,
               skillsData.items.slice(0, 12).map((s) => actionButton(kh, { className: UI_AG_OV_INV_LINK, 'data-ag-ov-action': KEY_REVEAL_PATH, 'data-path': s.path, title: s.source }, s.name)),
@@ -691,7 +667,7 @@ export function createOverviewPanelModule(rt, metricsQuota) {
     let sectionsEl = elementById(UI_AG_CLAUDE_OV_SECTIONS);
     if (sectionsEl && sectionsEl.parentElement !== scrollBody) { sectionsEl.remove(); sectionsEl = null; }
     for (const child of Array.from(scrollBody.children)) {
-      if (child.id === UI_AG_CLAUDE_OV_SECTIONS) continue;
+      if (child.id === UI_AG_CLAUDE_OV_SECTIONS || child.id === UI_AG_OV_QUICK_BAR) continue;
       if (child.querySelector && findOne(child, 'button[data-testid^="overview-panel-row-"]')) {
         setAttr(child, ATTR_AG_OV_SHORTCUTS, '1');
         if (hasAttr(child, ATTR_AG_OV_NATIVE_ARTIFACT)) dropAttr(child, ATTR_AG_OV_NATIVE_ARTIFACT);
@@ -706,20 +682,12 @@ export function createOverviewPanelModule(rt, metricsQuota) {
         if (hasAttr(child, ATTR_AG_OV_NATIVE_ARTIFACT)) dropAttr(child, ATTR_AG_OV_NATIVE_ARTIFACT);
       }
     }
-    const reviewBtn = findOne(panel, SEL_BUTTON_OVERVIEW_PANEL_ROW_REVIEW);
-    if (reviewBtn) {
-      const reviewDetail = Array.from(reviewBtn.children || []).find(
-        (c) => c.getAttribute && readAttr(c, ATTR_TESTID) === 'overview-panel-row-review-detail'
-      );
-      const hasDetail = Boolean(reviewDetail && trimText(reviewDetail.textContent));
-      if (hasDetail) { setAttr(reviewBtn, ATTR_AG_HAS_DETAIL, '1'); } else if (hasAttr(reviewBtn, ATTR_AG_HAS_DETAIL)) { dropAttr(reviewBtn, ATTR_AG_HAS_DETAIL); }
-    }
-
     if (!sectionsEl) {
       sectionsEl = newElement('div', { id: UI_AG_CLAUDE_OV_SECTIONS, [ATTR_AG_I18N_IGNORE]: '1' });
       bindEvent(sectionsEl, 'click', onOverviewSectionsClick);
-      appendNode(scrollBody, sectionsEl);
     }
+    if (scrollBody.lastElementChild !== sectionsEl) appendNode(scrollBody, sectionsEl);
+    quickBar.sync(scrollBody, sectionsEl, getActiveCascadeId(), force);
     ensureOverviewMinuteTicker();
     const now = Date.now();
     if ((!rtState.cachedQuotaGroups || now - rtState.lastForceQuotaFetchTs >= OV_LIVE_POLL_MS) && now - ovLastQuotaAutoTryTs > 4000) {
@@ -730,6 +698,7 @@ export function createOverviewPanelModule(rt, metricsQuota) {
   }
 
   function teardownOverviewPanel() {
+    quickBar.teardown();
     stopOverviewMinuteTicker();
     if (ovQuotaSpinTimer) { cancelLater(ovQuotaSpinTimer); ovQuotaSpinTimer = 0; }
     ovRefreshSpinUntil = 0;
@@ -750,6 +719,7 @@ export function createOverviewPanelModule(rt, metricsQuota) {
     unbindEvent(window, 'focus', onQuotaVisibilityOrFocus);
     unbindEvent(document, 'visibilitychange', onQuotaVisibilityOrFocus);
     teardownOverviewPanel();
+    quickBar.dispose();
   }
 
   return {
