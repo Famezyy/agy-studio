@@ -58,6 +58,8 @@ function createTempDevRepo(t) {
 
   git(bareDir, ['init', '--bare', '-b', 'dev']);
   git(repoDir, ['init', '-b', 'dev']);
+  git(repoDir, ['config', 'user.name', 'Test Author']);
+  git(repoDir, ['config', 'user.email', 'test@example.com']);
   git(repoDir, ['remote', 'add', 'origin', bareDir]);
   writeFile(repoDir, 'core/daemon/services/sample.mjs', 'export const v = 1;\n');
   writeFile(repoDir, 'README.md', '# Sample\n');
@@ -66,6 +68,8 @@ function createTempDevRepo(t) {
   git(repoDir, ['push', '-u', 'origin', 'dev']);
 
   git(base, ['clone', '-b', 'dev', bareDir, peerDir]);
+  git(peerDir, ['config', 'user.name', 'Test Author']);
+  git(peerDir, ['config', 'user.email', 'test@example.com']);
 
   const realRepo = fs.realpathSync.native(repoDir);
   const realPeer = fs.realpathSync.native(peerDir);
