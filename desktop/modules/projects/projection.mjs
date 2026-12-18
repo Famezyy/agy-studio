@@ -1,5 +1,6 @@
 /** Project and conversation identity is scoped to a machine. Only local paths are join keys. */
 import { asList, decodeFileUri, indexesOf, summariesOf, summaryEntries, trimText } from '../../core/env.mjs';
+import { canonicalInstanceKey } from '../../../studio/shared/project-hub-schema.mjs';
 import { conversationWorkspaceUris } from '../../core/runtime-ctx.mjs';
 import {
   isRemoteConversationRef, parseRemoteConversationRef, REMOTE_HOST_ID_RE, REMOTE_READONLY_CAPABILITIES,
@@ -31,21 +32,26 @@ function locationHost(id) {
 
 export function isReadOnlyProject(project) {
   return isRemoteProjectId(project?.id) || isRemoteProjectId(project?.locationId) ||
-    project?.isRemoteHost || project?.readOnly || project?.dirPath === null;
+    Boolean(project?.remoteHostId) || project?.isRemoteHost || project?.readOnly || project?.dirPath === null;
 }
 
 export function projectIdentity(p) {
   if (isReadOnlyProject(p)) {
     const ref = parseRemoteProjectRef(p.id);
-    const remoteHostId = ref?.hostId || locationHost(p.locationId) || p.remoteHostId || 'unknown';
+    const remoteHostId = ref?.hostId || locationHost(p.locationId) ||
+      (REMOTE_HOST_ID_RE.test(p.remoteHostId || '') && p.remoteHostId) || 'unknown';
     return {
+      instanceKey: canonicalInstanceKey('rc~' + remoteHostId, p.id),
       id: p.id, dirPath: null, shortPath: '', isRemote: true, isRemoteHost: true, readOnly: true, remoteHostId,
       remoteProjectId: ref?.remoteProjectId || p.id, remotePath: extractRemoteDisplayPath(p.folderUris),
       capabilities: { ...REMOTE_READONLY_CAPABILITIES },
     };
   }
   const uri = asList(p.folderUris).find(value => /^(file:\/\/|\/|[A-Za-z]:[\\/])/i.test(trimText(value)));
-  return { id: p.id, dirPath: decodeFileUri(uri), isRemoteHost: false, isRemote: false, readOnly: false };
+  return {
+    id: p.id, instanceKey: canonicalInstanceKey('local', p.id), dirPath: decodeFileUri(uri),
+    isRemoteHost: false, isRemote: false, readOnly: false,
+  };
 }
 
 export function sameConversationMachine(a, b) {
@@ -140,6 +146,7 @@ export function buildSummariesProjectIndex(state, projects, {
   const lookup = projectLookup(projects, indexes?.byProject);
   const pinned = new Set(indexKeys(indexes?.pinned));
   const nodes = new Map(), chatsByProject = new Map(), standaloneChats = [];
+  const parentEdges = [], childNodes = [];
   const viewed = localLastViewedTimes || state?.conversation?.localLastViewedTimes;
   const readContext = {
     activeDesktopCid: activeCid, windowFocused, localLastViewedTimes: viewed instanceof Map ? Object.fromEntries(viewed) : viewed,
@@ -154,27 +161,42 @@ export function buildSummariesProjectIndex(state, projects, {
   for (const node of linkChildren(nodes, indexes?.byParent)) {
     const { id, sum, host, offlineCache, parent } = node;
     if (node.orphan) continue;
+    const title = trimText(sum.annotations?.title || sum.summary) || id;
+    const lastSec = toEpochSeconds(sum.lastModifiedTime || sum.createdTime);
+    const children = node.children || [];
     const cls = !offlineCache && !parent && classifyConversation?.(id, sum, state, activeCid, windowFocused);
-    const waiting = !offlineCache && Boolean(node.childWaiting || cls?.kind === 'pending' ||
-      cls?.kind === 'waiting' || normalizeSummaryStatus(sum) === 'WAITING');
+    const ownWaiting = !offlineCache && (cls?.kind === 'pending' || cls?.kind === 'waiting' ||
+      normalizeSummaryStatus(sum) === 'WAITING');
     const turnActive = isSummaryTurnActive(sum);
-    const running = !offlineCache && !waiting && Boolean(node.childRunning || cls?.kind === 'running' ||
+    const ownRunning = !offlineCache && !ownWaiting && Boolean(cls?.kind === 'running' ||
       turnActive || isSummaryBackgroundRunning(sum));
+    const waiting = !offlineCache && (ownWaiting || Boolean(node.childWaiting));
+    const running = !offlineCache && !waiting && (ownRunning || Boolean(node.childRunning));
+    const waitingSteps = ownWaiting ? normalizeWaitingSteps(id, sum.waitingSteps) : [];
     if (parent) {
+      // Keep the child's own state separate from the rolled-up activity of its subtree.
+      const child = {
+        id, parentId: parent.id, title, lastSec, waiting: ownWaiting, waitingSteps, running: ownRunning,
+        statusKind: offlineCache ? 'offline' : ownWaiting ? 'pending' : ownRunning ? 'running' : 'idle',
+        children, childCount: children.length,
+      };
+      (parent.children ??= []).push(child);
+      childNodes.push(child);
+      parentEdges.push({ parentId: parent.id, childId: id });
       parent.childWaiting ||= waiting;
       parent.childRunning ||= running;
       continue;
     }
-    const waitingSteps = waiting ? normalizeWaitingSteps(id, sum.waitingSteps) : [];
     const unread = !offlineCache && !waiting && !running && (cls ? cls.kind === 'unread' :
       isSummaryDesktopUnread(id, sum, { ...readContext, waitingSteps }));
     const project = !host || isRemoteConversationRef(id) ? lookup(id, sum, host) : null;
     const subagent = node.childRunning || sum.hasRunningSubagents || sum.hasActiveChildren;
     const chat = {
-      id, cid: id, title: trimText(sum.annotations?.title || sum.summary) || id,
-      projectId: project?.id || '', projectName: project?.name || '', remoteHostId: host, isRemote: Boolean(host),
+      id, cid: id, title, lastSec, children, childCount: children.length,
+      projectId: project?.id || '', projectInstanceKey: project?.instanceKey || '',
+      projectName: project?.name || '', remoteHostId: host, isRemote: Boolean(host),
       ...(host ? { readOnly: true, capabilities: { ...REMOTE_READONLY_CAPABILITIES } } : {}),
-      pinned: Boolean(sum.annotations?.pinned || pinned.has(id)), lastSec: toEpochSeconds(sum.lastModifiedTime || sum.createdTime),
+      pinned: Boolean(sum.annotations?.pinned || pinned.has(id)),
       waiting, waitingSteps, running, unread, offlineCache,
       runningSubkind: running ? cls?.subkind || (turnActive ? 'orbit' : subagent ? 'subagent' : 'bg-wait') : '',
       runningDetail: running ? cls?.detail || '' : '',
@@ -186,7 +208,7 @@ export function buildSummariesProjectIndex(state, projects, {
       chatsByProject.get(project).push(chat);
     }
   }
-  return { chatsByProject, standaloneChats };
+  return { chatsByProject, standaloneChats, parentEdges, childNodes };
 }
 
 const emptyCounts = () => ({ total: 0, waiting: 0, running: 0, unread: 0, idle: 0, offlineCached: 0 });
@@ -239,15 +261,18 @@ export function projectMultideviceState({
       const isLocal = !hostId;
       hosts.set(hostId, {
         id: isLocal ? 'local' : 'rc~' + hostId, hostId, isLocal, label: hostId || 'This computer',
-        online: true, availability: 'online', readOnlyReason: '', projects: [], standaloneChats: [], counts: emptyCounts(),
+        online: isLocal, availability: isLocal ? 'online' : 'unknown',
+        readOnlyReason: '', projects: [], standaloneChats: [], counts: emptyCounts(),
       });
     }
     const machine = hosts.get(hostId);
     if (!location) return machine;
     if (location.label) machine.label = trimText(location.label) || machine.label;
-    if (location.availability) machine.availability = location.availability;
+    // Legacy native location lists omit availability for connected machines.
+    const availability = location.availability ?? (location.online === false ? 'offline' : 'online');
+    machine.availability = ['online', 'offline'].includes(availability) ? availability : 'unknown';
     if (location.readOnlyReason) machine.readOnlyReason = location.readOnlyReason;
-    machine.online = machine.availability !== 'offline';
+    machine.online = machine.availability === 'online';
     return machine;
   }
   machineFor('');
@@ -257,21 +282,24 @@ export function projectMultideviceState({
     if (host || loc.id === 'local') machineFor(host, loc);
   }
   for (const p of asList(state?.sidebarProjects?.projects)) {
-    if (!p?.id || p.archived || p.id === 'outside-of-project' || byProjectId.has(p.id)) continue;
-    if (optimisticDeletedProjectIds?.has(p.id)) continue;
-    if (optimisticArchivedProjectIds?.has(p.id)) {
-      const since = optimisticArchivedProjectIds.get?.(p.id);
+    if (!p?.id || p.archived || p.id === 'outside-of-project') continue;
+    const identity = projectIdentity(p);
+    const { instanceKey } = identity;
+    if (!instanceKey || byProjectId.has(instanceKey) || identity.remoteProjectId === 'outside-of-project') continue;
+    // Native optimistic mutations target local IDs. Never mask a remote twin.
+    const maskKey = identity.isRemoteHost && !isRemoteProjectId(p.id) ? instanceKey : p.id;
+    if (optimisticDeletedProjectIds?.has(maskKey)) continue;
+    if (optimisticArchivedProjectIds?.has(maskKey)) {
+      const since = optimisticArchivedProjectIds.get?.(maskKey);
       if (typeof since !== 'number' || nowMs - since < 10000) continue;
     }
-    const identity = projectIdentity(p);
-    if (identity.remoteProjectId === 'outside-of-project') continue;
     const project = {
-      ...identity, name: optimisticProjectNames?.get(p.id) || trimText(p.name) || p.id,
+      ...identity, name: optimisticProjectNames?.get(maskKey) || trimText(p.name) || p.id,
       chats: [], chatCount: 0, waitingCount: 0, runningCount: 0, unreadCount: 0, lastSec: 0,
     };
     machineFor(project.remoteHostId || '').projects.push(project);
     projects.push(project);
-    byProjectId.set(project.id, project);
+    byProjectId.set(instanceKey, project);
   }
   const index = buildSummariesProjectIndex(state, projects, {
     activeCid, windowFocused, localLastViewedTimes, classifyConversation, machineFor,
@@ -306,5 +334,5 @@ export function projectMultideviceState({
   const machines = ordered([...hosts.values()], machine => priorityKey(
     machine.isLocal ? 0 : machine.online ? 1 : 2, machine.counts.waiting + machine.counts.running, machine.label
   ));
-  return { counts, triage, machines, projects, byProjectId };
+  return { counts, triage, machines, projects, byProjectId, parentEdges: index.parentEdges, childNodes: index.childNodes };
 }

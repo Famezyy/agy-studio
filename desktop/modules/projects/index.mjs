@@ -4,16 +4,17 @@ import {
   ATTR_ACTIVE, ATTR_AG_I18N_IGNORE, ATTR_MAGA_OWN, EVENT_PROJECTS_RENDERED, SEL_AUTOMATIONS_BUTTON,
   SEL_SIDEBAR_ADD_PROJECT_BUTTON, UI_AG_CLAUDE_PROJECTS_NAV_BTN, UI_AG_CLAUDE_PROJECTS_VIEW,
 } from '../../core/dom.mjs';
-import { providerValues, trimText, visitHostFibers } from '../../core/env.mjs';
+import { providerValues, summariesOf, trimText, visitHostFibers } from '../../core/env.mjs';
 import { findAgentHandleSubmit } from '../../core/composer-dom.mjs';
 import { messageChunk } from '../../core/runtime-ctx.mjs';
 import { dispatchWindowCustomEvent, rpcReady } from '../../core/ui-helpers.mjs';
 import { desktopRpc } from '../../../studio/shared/rpc-client.mjs';
+import { isCoreProjectChat } from '../../../studio/shared/project-hub-classifier.mjs';
 import { createOverlayLayout, syncWinTopBarCssVar } from './chrome-geometry.mjs';
 import { createProjectSharedContext } from './shared.mjs';
 import { createProjectNativeStore } from './native-store.mjs';
 import { isReadOnlyProject } from './projection.mjs';
-import { createProjectWorkspaceUi, fetchProjectWorkspaceStatus } from './workspace-ui.mjs';
+import { createProjectWorkspaceUi, fetchProjectWorkspaceStatus, machineLabel } from './workspace-ui.mjs';
 import { createConvProjectTopbar } from './conv-topbar.mjs';
 import { createWorktreeUiController } from './worktree-ui.mjs';
 import { createHandoffLaunchHelper } from './handoff-launch.mjs';
@@ -32,7 +33,8 @@ export function createProjectsModule(rt, modelApi) {
   const worktreeUi = createWorktreeUiController(ctx);
   const workspace = createProjectWorkspaceUi(ctx, {
     openConversationFromProject, startNewChatInProject, openProjectActionMenu, formatProjectTimeAgo,
-    triggerNativeNewProject, closeProjectsView,
+    triggerNativeNewProject, closeProjectsView, showProjectsFloatingNotice,
+    studioPrefs: () => rt.studioPrefs,
   });
   const convTopbar = createConvProjectTopbar({
     ...ctx, decodeFileUriToPath, formatShortHomePath, resolveProjectsStoreAndBindings, collectNativeProjects,
@@ -45,7 +47,8 @@ export function createProjectsModule(rt, modelApi) {
     decodeFileUriToPath, resolveProjectsStoreAndBindings, collectNativeProjects, startNewChatInProject, openConversationFromProject,
   });
 
-  let locationSource, retryAt = 0, openedPath, floatTimer, waiting = 0;
+  let locationSource, retryAt = 0, openedPath, floatTimer, waiting = 0, hasReport = false;
+  let observed = new Map(), lastActivity, lastHub;
   function isLocationList(value) {
     return Array.isArray(value) && value.some(loc => loc && typeof loc.id === 'string' && /^(local|rc~.+)$/.test(loc.id));
   }
@@ -99,12 +102,62 @@ export function createProjectsModule(rt, modelApi) {
     const badge = findOne(btn, '.ag-proj-nav-badge');
     setLeafText(badge, waiting ? String(waiting) : '');
     setAttr(badge, 'hidden', waiting ? null : '');
+    const dot = findOne(btn, '.ag-proj-nav-report-dot');
+    setAttr(dot, 'hidden', !waiting && hasReport ? null : '');
+    setAttr(dot, 'title', L('项目有新汇报', 'Unread project reports'));
   }
 
-  function syncProjectActivity(state, native, force = false) {
+  function updateSentinel(snapshot, controls, ready) {
+    const hub = rt.studioPrefs?.get()?.projectHub;
+    if (snapshot === lastActivity && hub === lastHub) return;
+    lastActivity = snapshot;
+    const online = new Map(), next = new Map();
+    waiting = 0;
+    hasReport = false;
+    for (const machine of snapshot.machines) {
+      if (!machine.online) continue;
+      online.set(machine.hostId, machine);
+      waiting += machine.counts.waiting;
+      if (!machine.isLocal) next.set(machine.id, new Set());
+    }
+    const active = controls ? ctx.activeEnvironments(controls) : [];
+    let peek;
+    for (const kind of ['waiting', 'unread']) {
+      for (const chat of snapshot.triage[kind]) {
+        const machine = online.get(chat.remoteHostId);
+        if (!machine || chat.offlineCache) continue;
+        if (kind === 'unread') {
+          if (!isCoreProjectChat(chat, snapshot, hub)) continue;
+          hasReport = true;
+        }
+        if (machine.isLocal) continue;
+        const key = kind + ':' + chat.id;
+        next.get(machine.id).add(key);
+        // Seed each host on first sight, including late discovery and reconnects.
+        if (observed.get(machine.id)?.has(key) === false && active.length &&
+            !active.includes('env:' + machine.id) && !rtState.projectsViewOpen &&
+            (kind === 'waiting' || lastHub?.rev === hub?.rev)) {
+          peek ??= { chat, machine };
+        }
+      }
+    }
+    if (!ready) return;
+    observed = next;
+    lastHub = hub;
+    if (peek && FEAT.projects) {
+      const { chat, machine } = peek;
+      const label = machineLabel(machine, L) + ' · ' + (chat.projectName || chat.title);
+      showProjectsFloatingNotice(label + (chat.waiting ? L(' 请求批准', ' needs approval') : L(' 有新汇报', ' has a new report')), {
+        actionLabel: L('查看', 'View'), onAction: () => openProjectsView(),
+      });
+    }
+  }
+
+  function syncProjectActivity(state, native = ctx.readSidebarControls?.(), force = false) {
     const locations = readHostLocations(native);
-    const snapshot = workspace.read(state ?? resolveProjectsStoreAndBindings().store?.getState?.(), locations, force);
-    waiting = snapshot.counts.waiting;
+    state ??= resolveProjectsStoreAndBindings().store?.getState?.();
+    const snapshot = workspace.read(state, locations, force);
+    updateSentinel(snapshot, native?.controls, Boolean(summariesOf(state)));
     updateNav();
     if (rtState.projectsViewOpen) workspace.refresh();
     return snapshot;
@@ -224,7 +277,7 @@ export function createProjectsModule(rt, modelApi) {
   }
 
   function startNewChatInProjectById(id, prompt = '') {
-    const project = id && collectNativeProjects({ includeConversations: false }).find(p => p.id === id);
+    const project = id && collectNativeProjects({ includeConversations: false }).find(p => p.id === id && !isReadOnlyProject(p));
     return id && !project ? false : startNewChatInProject(project || null, prompt);
   }
 
@@ -321,7 +374,8 @@ export function createProjectsModule(rt, modelApi) {
         'data-testid': 'claude-projects-nav-button',
         onClick(e) { stopEvent(e); if (rtState.projectsViewOpen) closeProjectsView(); else openProjectsView(); },
       }, ctx.ICONS.SVG_CLAUDE_PROJECTS_ICON(), h('span', { className: 'truncate ag-proj-nav-label' }),
-      h('span', { className: 'ag-proj-nav-badge', hidden: true }));
+      h('span', { className: 'ag-proj-nav-badge', hidden: true }),
+      h('span', { className: 'ag-proj-nav-report-dot', hidden: true }));
       if (nav.previousElementSibling !== auto) auto.insertAdjacentElement('afterend', nav);
     }
     if (rtState.projectsViewOpen) {
@@ -350,6 +404,10 @@ export function createProjectsModule(rt, modelApi) {
     elementById(UI_AG_CLAUDE_PROJECTS_NAV_BTN)?.remove();
     overlay.disposeOverlay();
     pState.projectMgmtSvcRef = locationSource = null;
+    observed.clear();
+    lastActivity = lastHub = null;
+    clearTimeout(floatTimer);
+    elementById(toastId)?.remove();
     pState.optimisticallyDeletedProjectIds.clear();
     pState.optimisticallyArchivedProjectIds.clear();
     pState.optimisticProjectNames.clear();
@@ -364,8 +422,6 @@ export function createProjectsModule(rt, modelApi) {
   function dispose() {
     teardownProjectsWorkspace({ forceCloseAllModals: true });
     escapeEvents.stop();
-    clearTimeout(floatTimer);
-    elementById(toastId)?.remove();
   }
 
   return {

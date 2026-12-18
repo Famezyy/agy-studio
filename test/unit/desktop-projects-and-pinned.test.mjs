@@ -50,7 +50,7 @@ test('Command Center triage and machine collapse restore the compact project lis
   } finally { window.__agyStudio?.dispose(); window.close(); }
 });
 
-test('environment pills replace only native machine filters for Array, Set and object controls', async () => {
+test('environment dropdown replaces only native machine filters for Array, Set and object controls', async () => {
   const { OWN_HOST_IDS } = await import('../../desktop/core/dom.mjs');
   assert.ok(OWN_HOST_IDS.has('ag-sb-env-bar'));
   const { window, doc } = desktop('<aside class="bg-sidebar"><button data-testid="customize-sidebar-button"></button>' +
@@ -69,8 +69,14 @@ test('environment pills replace only native machine filters for Array, Set and o
     window.eval(customJsSrc);
     const bar = doc.getElementById('ag-sb-env-bar');
     assert.equal(bar.dataset.magaOwn, '1');
-    assert.equal(bar.querySelectorAll('button').length, 3);
-    const click = key => bar.querySelector('[data-env="' + key + '"]').click();
+    assert.equal(bar.querySelector('.ag-sb-env-menu').hidden, true);
+    assert.equal(bar.querySelectorAll('[data-env]').length, 3);
+    const click = key => {
+      bar.querySelector('.ag-sb-env-trigger').click();
+      assert.equal(bar.querySelector('.ag-sb-env-menu').hidden, false);
+      bar.querySelector('[data-env="' + key + '"]').click();
+      assert.equal(bar.querySelector('.ag-sb-env-menu').hidden, true);
+    };
     click('env:rc~dev');
     assert.deepEqual(calls.splice(0), ['env:local', 'env:rc~dev']);
     controls.filterBy = new Set(['pinned', 'env:rc~dev']);
@@ -456,16 +462,22 @@ test('[AGY 2.41.1 Sidebar Environment Bar] discovers sibling Rhe toggleFilter un
     await delay(120);
     const envBar = doc.getElementById('ag-sb-env-bar');
     assert.ok(envBar, 'mounts #ag-sb-env-bar when sibling Rhe + deep locationsProvider expose >=2 machines');
-    const pills = [...envBar.querySelectorAll('.ag-sb-env-pill')];
-    assert.ok(envBar.querySelector('.ag-sb-env-top [data-env=""]'), 'renders All pill in top strip');
-    const gridBtns = [...envBar.querySelectorAll('.ag-sb-env-grid .ag-sb-env-pill')];
-    assert.equal(gridBtns.length, 3, 'renders machine rows inside vertical list under All');
-    assert.ok(gridBtns.every(btn => btn.querySelector('.ag-sb-env-name')), 'every machine row renders aligned .ag-sb-env-name');
-    assert.equal(pills.length, 4, 'renders All + 3 machine pills (excluding cloud)');
-    assert.match(envBar.textContent, /home-5080/);
-    assert.match(envBar.textContent, /lab-6750gre/);
-    assert.match(pills.find(p => p.dataset.env === 'env:rc~home-5080').title, /miracleli-home-5080/);
-    pills.find(p => p.dataset.env === 'env:rc~home-5080').click();
+    const trigger = envBar.querySelector('.ag-sb-env-trigger');
+    assert.equal(trigger.getAttribute('aria-expanded'), 'false');
+    trigger.click();
+    const menu = envBar.querySelector('.ag-sb-env-menu');
+    assert.equal(menu.hidden, false);
+    const options = [...menu.querySelectorAll('[data-env]')];
+    assert.equal(options.length, 4, 'renders All and three machines, excluding cloud');
+    assert.equal(options[0].dataset.env, '');
+    assert.equal(options[0].getAttribute('aria-pressed'), 'true');
+    assert.ok(options.slice(1).every(btn => btn.querySelector('.ag-machine-dot') && btn.querySelector('.ag-sb-env-name')));
+    assert.match(menu.textContent, /home-5080/);
+    assert.match(menu.textContent, /lab-6750gre/);
+    const home = options.find(p => p.dataset.env === 'env:rc~home-5080');
+    assert.match(home.title, /miracleli-home-5080/);
+    home.click();
+    assert.equal(menu.hidden, true);
     assert.deepEqual(toggled, ['env:rc~home-5080']);
 
     const { machineLabel } = await import('../../desktop/modules/projects/workspace-ui.mjs');

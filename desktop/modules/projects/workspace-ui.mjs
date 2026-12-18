@@ -6,6 +6,12 @@ import {
 import { indexesOf, summariesOf } from '../../core/env.mjs';
 import { rpcReady } from '../../core/ui-helpers.mjs';
 import { desktopRpc } from '../../../studio/shared/rpc-client.mjs';
+import {
+  bulkCategorizeRoutineSeries, clearProjectHubCategory, DEFAULT_PROJECT_HUB,
+} from '../../../studio/shared/project-hub-schema.mjs';
+import {
+  detectRecurringRoutineSeries, isCoreProjectChat, projectHubSeriesKey,
+} from '../../../studio/shared/project-hub-classifier.mjs';
 import { formatRunningStatusTooltip, pickDominantRunningSubkind, renderRunningGlyphEl } from '../sidebar-status.mjs';
 import { isReadOnlyProject, projectMultideviceState } from './projection.mjs';
 import { parseRemoteConversationRef } from '../../../remote/shared/protocol.mjs';
@@ -261,6 +267,8 @@ export function createProjectWorkspaceUi(ctx, actions) {
   const collapsedMachines = new Set(), collapsedProjects = new Set(), expanded = new Set();
   let view = 'queue', filter = 'all', root, search, body, strip, tabs, focusId;
   let inputs = [], snapshot, rendered, minute;
+  let renderedHub, dismissed = false, routineOpen = false;
+  const hubPrefs = () => actions.studioPrefs?.()?.get()?.projectHub || DEFAULT_PROJECT_HUB;
   const rowsByChat = new WeakMap();
   const labels = () => ({
     all: L('全部', 'All'), waiting: L('待处理', 'Pending'), running: L('运行中', 'Running'), unread: L('未读', 'Unread'),
@@ -301,9 +309,9 @@ export function createProjectWorkspaceUi(ctx, actions) {
     return snapshot;
   }
 
-  function chatRow(chat, machine) {
+  function chatRow(chat, machine, showContext = view === 'queue') {
     const cached = rowsByChat.get(chat);
-    if (cached?.view === view && cached.minute === minute) return cached.row;
+    if (cached?.showContext === showContext && cached.minute === minute) return cached.row;
     const { id, title, statusKind, runningSubkind, runningDetail } = chat;
     const step = chat.waitingSteps[0];
     const pending = snapshot.statuses.get(id)?.subkind ||
@@ -317,10 +325,10 @@ export function createProjectWorkspaceUi(ctx, actions) {
       statusGlyph(statusKind, chat.waiting ? pending : runningSubkind) || (chat.pinned && ICONS.RECENT_PIN_SVG())),
     span('ag-proj-title ag-proj-truncate', title),
     chat.offlineCache && meta(L('离线缓存', 'Offline cache')),
-    view === 'queue' && chip(machineLabel(machine, L), machine.label),
-    view === 'queue' && chat.projectName && chip(chat.projectName),
+    showContext && chip(machineLabel(machine, L), machine.label),
+    showContext && chat.projectName && chip(chat.projectName),
     chat.readOnly && meta(L('只读', 'Read-only')), meta(actions.formatProjectTimeAgo(chat.lastSec)));
-    rowsByChat.set(chat, { view, minute, row });
+    rowsByChat.set(chat, { showContext, minute, row });
     return row;
   }
 
@@ -330,15 +338,15 @@ export function createProjectWorkspaceUi(ctx, actions) {
   }
 
   function projectBlock(project, machine, chats) {
-    const { id, name } = project;
-    const closed = collapsedProjects.has(id), full = expanded.has(id);
+    const { id, name, instanceKey } = project;
+    const closed = collapsedProjects.has(instanceKey), full = expanded.has(instanceKey);
     const toggle = disclosure(name, closed, () => {
-      expanded.delete(id);
-      if (closed) collapsedProjects.delete(id);
-      else collapsedProjects.add(id);
+      expanded.delete(instanceKey);
+      if (closed) collapsedProjects.delete(instanceKey);
+      else collapsedProjects.add(instanceKey);
       draw();
     }, ICONS.SVG_PROJ_FOLDER_OPEN());
-    if (id === focusId) {
+    if (instanceKey === focusId || id === focusId) {
       focusId = null;
       ctx.frame(() => {
         if (!toggle.isConnected) return;
@@ -358,13 +366,13 @@ export function createProjectWorkspaceUi(ctx, actions) {
         },
       }, '⋯'));
     const rows = closed ? [] : chats.sort(compareChats).slice(0, full ? chats.length : COMPACT_LIMIT);
-    return h('section', { 'data-ag-proj-id': id }, head,
+    return h('section', { 'data-ag-proj-id': id, 'data-instance-key': instanceKey }, head,
       rows.length > 0 && h('div', { className: 'ag-proj-tree' }, rows.map(chat => chatRow(chat, machine)),
         chats.length > COMPACT_LIMIT && button({
           className: 'ag-proj-more', 'aria-expanded': full,
           onClick() {
-            if (full) expanded.delete(id);
-            else expanded.add(id);
+            if (full) expanded.delete(instanceKey);
+            else expanded.add(instanceKey);
             draw();
           },
         }, full ? L('收起', 'Show less') : L('展开更多', 'Show more') + ' (' + (chats.length - COMPACT_LIMIT) + ')')));
@@ -374,21 +382,31 @@ export function createProjectWorkspaceUi(ctx, actions) {
     const { id, label, online, counts, readOnlyReason } = machine;
     const closed = collapsedMachines.has(id);
     const projects = machine.projects.map(project => ({ project, chats: project.chats.filter(matches) }))
-      .filter(({ project, chats }) => chats.length || (filter === 'all' && includes(project.name, query)));
+      .filter(({ project, chats }) => chats.length || (filter === 'all' && includes(project.name, query) &&
+        (!project.chats.length || project.id === focusId || project.instanceKey === focusId)));
     const standalone = machine.standaloneChats.filter(matches).sort(compareChats);
     if ((query || filter !== 'all') && !projects.length && !standalone.length) return null;
     const toggle = disclosure(machine.isLocal ? L('本机', 'This computer') : label, closed, () => {
       if (closed) collapsedMachines.delete(id);
       else {
         collapsedMachines.add(id);
-        for (const project of machine.projects) expanded.delete(project.id);
+        for (const project of machine.projects) expanded.delete(project.instanceKey);
       }
       draw();
     }, machineDot(machine));
     const names = labels();
     const summary = ['waiting', 'running', 'unread'].map(key => names[key] + ' ' + counts[key]).join(' · ');
-    const status = online ? L('在线', 'Online') : L('离线', 'Offline');
-    return h('section', { className: 'ag-proj-machine', 'data-machine-id': id },
+    const status = machine.availability === 'unknown' ? L('连接中', 'Connecting')
+      : online ? L('在线', 'Online') : L('离线', 'Offline');
+    if (focusId === '__offline__' && machine.availability === 'offline') {
+      focusId = null;
+      ctx.frame(() => {
+        if (!toggle.isConnected) return;
+        toggle.focus({ preventScroll: true });
+        toggle.scrollIntoView?.({ block: 'center' });
+      });
+    }
+    return h('section', { className: 'ag-proj-machine', 'data-machine-id': id, 'data-availability': machine.availability },
       h('div', { className: 'ag-proj-head' }, toggle, chip(status, readOnlyReason || status),
         readOnlyReason && span('ag-proj-truncate', readOnlyReason, readOnlyReason), meta(summary)),
       !closed && h('div', { className: 'ag-proj-tree' },
@@ -398,12 +416,73 @@ export function createProjectWorkspaceUi(ctx, actions) {
 
   const includes = (text, query) => text.toLowerCase().includes(query);
 
+  function categorize(series) {
+    const prefs = actions.studioPrefs();
+    const before = hubPrefs();
+    let next;
+    try {
+      next = bulkCategorizeRoutineSeries(before, series);
+    } catch {
+      actions.showProjectsFloatingNotice(L('分类超出容量，未更改', 'Category limit exceeded. No changes made.'));
+      return;
+    }
+    prefs.patch({ projectHub: next });
+    actions.showProjectsFloatingNotice(L('已归入例行巡检', 'Moved to routine checks'), {
+      actionLabel: L('撤销', 'Undo'),
+      onAction() {
+        // Do not undo a newer edit or a different writer's same-revision save.
+        if (JSON.stringify(hubPrefs()) !== JSON.stringify(next)) {
+          actions.showProjectsFloatingNotice(L('分类已更改', 'Categories have changed'));
+          return;
+        }
+        prefs.patch({ projectHub: { ...before, rev: next.rev + 1 } });
+      },
+    });
+  }
+
+  function routineBanner() {
+    if (dismissed || !actions.studioPrefs?.()) return null;
+    const series = detectRecurringRoutineSeries(snapshot, renderedHub);
+    if (!series.length) return null;
+    const n = series.reduce((total, item) => total + item.count, 0);
+    return h('div', { className: 'ag-proj-routine-banner' },
+      span('ag-proj-truncate', L('检测到 ' + n + ' 条疑似例行巡检（重复标题）',
+        n + ' possible routine checks (repeated titles)')),
+      button({ 'data-routine': 'confirm', onClick: () => categorize(series) }, L('全部归入例行', 'Mark all as routine')),
+      button({ 'data-routine': 'dismiss', onClick() { dismissed = true; draw(); } }, L('暂不处理', 'Not now')));
+  }
+
+  function routineRows(chats, hosts) {
+    // Keep series reversible after the undo toast expires, even after a reload.
+    const keys = new Set(renderedHub.categories
+      .filter(item => item.scope === 'series' && item.value === 'routine').map(item => item.key));
+    return chats.sort(compareChats).map(chat => {
+      const row = chatRow(chat, hosts.get(chat.remoteHostId), true);
+      const key = projectHubSeriesKey(chat);
+      if (!keys.delete(key)) return row;
+      return h('div', { className: 'ag-proj-head' }, row, button({
+        className: 'ag-proj-more', 'data-routine': 'restore',
+        onClick() {
+          actions.studioPrefs().patch({ projectHub: clearProjectHubCategory(hubPrefs(), 'series', key) });
+        },
+      }, L('移出此系列', 'Restore series')));
+    });
+  }
+
   function draw() {
     if (!body || !snapshot) return;
     setAttr(root, 'data-ag-proj-view', view);
     rendered = snapshot;
+    renderedHub = hubPrefs();
     minute = Math.floor(Date.now() / 60000);
-    const { counts, machines } = snapshot;
+    const { machines } = snapshot;
+    const hosts = new Map(machines.map(machine => [machine.hostId, machine]));
+    const counts = { ...snapshot.counts };
+    if (view === 'queue') {
+      for (const machine of machines) {
+        if (!machine.online) for (const key of Object.keys(snapshot.triage)) counts[key] -= machine.counts[key];
+      }
+    }
     for (const tab of tabs) setAttr(tab, 'aria-pressed', tab.dataset.view === view);
     setChildren(strip, Object.entries(labels()).map(([key, label]) => button({
       'data-filter': key, 'aria-pressed': filter === key,
@@ -411,17 +490,33 @@ export function createProjectWorkspaceUi(ctx, actions) {
     }, label, key !== 'all' && h('b', null, counts[key]))),
     counts.offlineCached > 0 && meta(L('离线缓存', 'Offline cache') + ' ' + counts.offlineCached));
     const query = search.value.trim().toLowerCase();
-    const matches = chat => (filter === 'all' || chat[filter]) &&
-      (!query || includes(chat.title, query) || includes(chat.projectName, query));
+    const routine = [];
+    const matches = chat => {
+      if (view === 'queue' && (!hosts.get(chat.remoteHostId).online || chat.offlineCache)) return false;
+      if (filter !== 'all' && !chat[filter]) return false;
+      if (query && !includes(chat.title, query) && !includes(chat.projectName, query)) return false;
+      if (chat.projectInstanceKey && !chat.offlineCache && !chat.waiting &&
+          !isCoreProjectChat(chat, snapshot, renderedHub)) {
+        routine.push(chat);
+        return false;
+      }
+      return true;
+    };
     let rows;
     if (view === 'machines') {
       rows = machines.map(machine => machineBlock(machine, matches, query)).filter(Boolean);
     } else {
-      const hosts = new Map(machines.map(machine => [machine.hostId, machine]));
       const queue = filter === 'all' ? [...snapshot.byChatId.values()] : snapshot.triage[filter];
       rows = queue.filter(matches).sort(compareChats).map(chat => chatRow(chat, hosts.get(chat.remoteHostId)));
     }
-    setChildren(body, rows.length ? rows : h('p', { className: 'ag-proj-empty' }, L('没有匹配的对话', 'No matching conversations')));
+    if (routine.length) {
+      const label = L('例行巡检', 'Routine checks') + ' (' + routine.length + ')';
+      rows.push(h('section', { className: 'ag-proj-routine' },
+        disclosure(label, !routineOpen, () => { routineOpen = !routineOpen; draw(); }),
+        routineOpen && routineRows(routine, hosts)));
+    }
+    setChildren(body, routineBanner(),
+      rows.length ? rows : h('p', { className: 'ag-proj-empty' }, L('没有匹配的对话', 'No matching conversations')));
   }
 
   function mount(host, projectId, translate = false) {
@@ -452,11 +547,12 @@ export function createProjectWorkspaceUi(ctx, actions) {
     collapsedMachines.clear();
     collapsedProjects.clear();
     expanded.clear();
+    routineOpen = false;
     rendered = root = body = strip = search = tabs = focusId = null;
   }
 
   function refresh() {
-    if (snapshot !== rendered || minute !== Math.floor(Date.now() / 60000)) draw();
+    if (snapshot !== rendered || hubPrefs() !== renderedHub || minute !== Math.floor(Date.now() / 60000)) draw();
   }
 
   return { read, mount, refresh, reset };

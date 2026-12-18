@@ -166,7 +166,7 @@ function chooseEnvironment(target) {
   if (!controls) return;
   const active = activeEnvironments(controls);
   for (const key of active) {
-    if (key !== target || active.length === 1) controls.toggleFilter(key);
+    if (key !== target) controls.toggleFilter(key);
   }
   if (target && !active.includes(target)) controls.toggleFilter(target);
 }
@@ -266,9 +266,34 @@ export function createSidebarRecentsModule(rt) {
     }
   }
 
-  function syncEnvironmentBar(host, controls, machines) {
+  function closeEnvironmentMenu(restoreFocus = false) {
+    const bar = elementById(envBarId);
+    const trigger = bar && findOne(bar, '.ag-sb-env-trigger');
+    if (!trigger || readAttr(trigger, 'aria-expanded') !== 'true') return;
+    setAttr(trigger, 'aria-expanded', false);
+    setAttr(findOne(bar, '.ag-sb-env-menu'), 'hidden', '');
+    if (restoreFocus) trigger.focus();
+  }
+
+  function onEnvironmentKey(event) {
+    if (event.key !== 'Escape' || event.isComposing ||
+        !pageElement('#ag-sb-env-bar .ag-sb-env-trigger[aria-expanded="true"]')) return;
+    stopEvent(event);
+    closeEnvironmentMenu(true);
+  }
+
+  function onEnvironmentOutside(event) {
+    if (!elementById(envBarId)?.contains(event.target)) closeEnvironmentMenu();
+  }
+
+  function syncEnvironmentBar(host, controls, machines = []) {
     let bar = elementById(envBarId);
-    if (!host?.parentElement || !controls || !machines || machines.length < 2) {
+    const active = controls ? activeEnvironments(controls) : [];
+    const online = machines.filter(m => m.availability === 'online');
+    const selected = m => active.includes('env:' + m.id);
+    // Keep a way back to All while the native provider is still resolving a filter.
+    const unresolved = active.some(key => !online.some(m => key === 'env:' + m.id));
+    if (!host?.parentElement || !controls || (online.length < 2 && !unresolved)) {
       bar?.remove();
       return;
     }
@@ -277,32 +302,46 @@ export function createSidebarRecentsModule(rt) {
       envSignature = '';
     }
     mountBeforeHost(bar, host, host);
-    const active = activeEnvironments(controls);
-    const signature = JSON.stringify([FEAT.i18n, active, machines.map(m => [m.id, m.label, m.online, m.readOnlyReason, m.counts.waiting])]);
+    const signature = JSON.stringify([FEAT.i18n, active, machines.map(m => [m.id, m.label, m.availability, m.counts.waiting])]);
     if (signature === envSignature) return;
     envSignature = signature;
-    const onlineCount = machines.filter(m => m.online).length;
-    const pill = machine => {
+    const open = Boolean(findOne(bar, '.ag-sb-env-trigger[aria-expanded="true"]'));
+    const offline = machines.filter(m => m.availability === 'offline').length;
+    const all = L('全部', 'All');
+    const current = machines.find(selected);
+    const title = active.length > 1 ? L('多台机器', 'Multiple machines')
+      : current ? machineLabel(current, L) : active[0]?.slice(4).replace(/^rc~/, '') || all;
+    const alert = () => h('span', { className: 'ag-machine-dot is-waiting', 'aria-label': L('待处理', 'Pending') });
+    const name = label => h('span', { className: 'ag-proj-truncate ag-sb-env-name' }, label);
+    const option = machine => {
       const key = machine ? 'env:' + machine.id : '';
-      const text = machine ? machineLabel(machine, L) : L('全部', 'All');
-      const title = machine ? [machine.label, !machine.online && L('离线', 'Offline'), machine.readOnlyReason].filter(Boolean).join(' · ') : text;
-      const trailing = machine && (machine.counts.waiting > 0
-        ? h('span', { className: 'ag-machine-dot is-waiting', 'aria-label': L('待处理', 'Pending') })
-        : !machine.online && h('span', { className: 'ag-sb-env-meta' }, L('离线', 'Offline')));
+      const checked = machine ? selected(machine) : !active.length;
       return h('button', {
-        type: 'button', className: 'ag-sb-env-pill', 'data-env': key,
-        ...(machine ? { 'data-offline': String(!machine.online) } : {}),
-        title, 'aria-pressed': key ? active.includes(key) : !active.length,
-        onClick() { chooseEnvironment(key); scheduleSidebarSync(); },
-      }, machine && machineDot(machine),
-      h('span', { className: machine ? 'ag-proj-truncate ag-sb-env-name' : 'ag-proj-truncate' }, text),
-      trailing);
+        type: 'button', 'data-env': key, 'aria-pressed': checked, title: machine?.label || all,
+        onClick() {
+          closeEnvironmentMenu(true);
+          chooseEnvironment(key);
+          scheduleSidebarSync();
+        },
+      }, machine && machineDot(machine), name(machine ? machineLabel(machine, L) : all),
+      machine?.counts.waiting > 0 && alert(), checked && '✓');
     };
-    const topRow = h('div', { className: 'ag-sb-env-top' }, pill(null),
-      h('span', { className: 'ag-sb-env-summary' }, L(`${onlineCount}/${machines.length} 在线`, `${onlineCount}/${machines.length} online`)));
-    const grid = h('div', { className: 'ag-sb-env-grid' }, machines.map(pill));
+    const menu = h('div', { className: 'ag-sb-env-menu' }, option(null), online.map(option),
+      offline > 0 && h('button', {
+        type: 'button', className: 'ag-sb-env-offline',
+        onClick() { closeEnvironmentMenu(); rt.projects?.openProjectsView?.('__offline__'); },
+      }, offline + L(' 台离线 ›', ' offline ›')));
+    menu.hidden = !open;
+    const trigger = h('button', {
+      type: 'button', className: 'ag-sb-env-trigger', 'aria-expanded': String(open), title,
+      onClick() {
+        menu.hidden = !menu.hidden;
+        setAttr(trigger, 'aria-expanded', !menu.hidden);
+      },
+    }, current && machineDot(current), name(title),
+    active.length > 0 && online.some(m => !selected(m) && m.counts.waiting > 0) && alert(), '▾');
     setAttr(bar, 'aria-label', L('机器筛选', 'Filter by machine'));
-    setChildren(bar, topRow, grid);
+    setChildren(bar, trigger, menu);
   }
 
   function resetExpandedPaginationGroup(listCtrl, groupId) {
@@ -650,7 +689,10 @@ export function createSidebarRecentsModule(rt) {
     rt.projects?.syncConvProjectTopbar?.();
   }
 
-  const events = eventGroup(() => ['focus', 'blur', 'popstate'].map(name => [window, name, scheduleSidebarSync]));
+  const events = eventGroup(() => [
+    ...['focus', 'blur', 'popstate'].map(name => [window, name, scheduleSidebarSync]),
+    [document, 'click', onEnvironmentOutside, true], [document, 'keydown', onEnvironmentKey, true],
+  ]);
   events.start();
   elementById(UI_AG_CLAUDE_RECENT_SECTION)?.remove();
   function dispose() {
@@ -677,6 +719,6 @@ export function createSidebarRecentsModule(rt) {
     extractDroppedContextMentions, protoSeconds, isSummaryPinned, isSidebarVisibleSummary, findSidebarBindings,
     getSidebarListHost, navigateSidebarConversation, closeRecentRowMenu, syncRecentSection, scheduleSidebarSync,
     classifySidebarConversation, pickDominantRunningSubkind, openRecentRowMenu, mutateRecentConversationAnnotation,
-    readSidebarControls, dispose,
+    readSidebarControls, activeEnvironments, dispose,
   };
 }

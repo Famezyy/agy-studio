@@ -144,9 +144,9 @@ test('AC3 same-machine descendants roll up once, cross-machine edges are ignored
   const result = projectMultideviceState({ state });
   assert.deepEqual(ids(result.triage.running), [root]);
   assert.deepEqual(ids(result.triage.waiting), [other]);
-  assert.deepEqual(ids(result.byProjectId.get(remote.id).chats), [root]);
-  assert.deepEqual(ids(result.byProjectId.get(local.id).chats), ['local']);
-  assert.equal(result.byProjectId.get(local.id).runningCount, 0);
+  assert.deepEqual(ids(result.byProjectId.get('rc~desk::' + remote.id).chats), [root]);
+  assert.deepEqual(ids(result.byProjectId.get('local::' + local.id).chats), ['local']);
+  assert.equal(result.byProjectId.get('local::' + local.id).runningCount, 0);
   assert.equal(result.counts.total, 4);
   assert.equal(result.counts.localTotal, 2);
   assert.equal(result.counts.remoteTotal, 2);
@@ -189,7 +189,7 @@ test('AC5 cold starts discover machines from projects and standalone chats befor
   const cold = projectMultideviceState({ state, locations: [] });
   assert.deepEqual(ids(cold.machines), ['local', 'rc~new', 'rc~desk']);
   assert.deepEqual(ids(cold.machines[1].standaloneChats), [cid('new', 1)]);
-  assert.equal(cold.machines[2].projects[0], cold.byProjectId.get(remote.id));
+  assert.equal(cold.machines[2].projects[0], cold.byProjectId.get('rc~desk::' + remote.id));
   assert.equal(cold.projects.length, 1);
   const warm = projectMultideviceState({ state, locations: [
     { id: 'local', kind: 'machine', label: 'Home' }, { id: 'rc~desk', kind: 'machine', label: 'Laptop' },

@@ -206,7 +206,7 @@ export const OWN_HOST_IDS = new Set([
   'agy-usage-tooltip', 'agy-studio-sidebar-entry', 'agy-maga-settings-drawer', 'agy-maga-settings-root',
   'agy-appearance-bg', 'agy-appearance-bg-img', 'agy-appearance-bg-scrim', UI_AG_CLAUDE_PROJECTS_NAV_BTN,
   UI_AG_CLAUDE_PROJECTS_VIEW, 'ag-claude-project-modal', UI_AG_CLAUDE_OV_SECTIONS, UI_AG_CLAUDE_RECENT_SECTION,
-  UI_AG_RECENT_ROW_MENU, UI_AG_PROJECT_ACTION_MENU, 'ag-sb-env-bar',
+  UI_AG_RECENT_ROW_MENU, UI_AG_PROJECT_ACTION_MENU, 'ag-sb-env-bar', 'ag-projects-float-toast',
   UI_AG_CLAUDE_CTX_RING, UI_AG_CLAUDE_QUOTA_POPOVER, UI_AG_LIVE_METRICS_PILL, UI_AG_LIVE_METRICS_TOOLTIP,
   UI_AG_AUTOMATION_HUD, UI_AG_AUTOMATION_APPROVAL, UI_AG_AUTOMATION_PREVIEW,
   'ag-claude-ux-settings-nav', 'ag-claude-ux-settings-panel',

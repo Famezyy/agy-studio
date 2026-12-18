@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { writeFileAtomicAsync } from '../shared/fs-atomic.mjs';
 import { withFileLock, withFileLockAsync } from '../shared/git-paths.mjs';
+import { validateProjectHubPrefs } from '../../studio/shared/project-hub-schema.mjs';
 import {
   DEFAULT_STUDIO_PREFS, UI_MODULE_KEYS, sanitizeStudioPrefs, sanitizeUiPrefsPatch,
 } from '../../studio/shared/prefs-schema.mjs';
@@ -180,12 +181,16 @@ export async function saveUiPrefsAsync(payload, opts = {}) {
 
 function buildStudioPrefsUpdate(payload) {
   const src = payload && typeof payload === 'object' && !Array.isArray(payload) ? payload : {};
+  const raw = src.replace === true ? (src.prefs ?? src) : src;
+  const incoming = validateProjectHubPrefs(raw.projectHub);
+  if (!src.reset && Object.hasOwn(raw, 'projectHub') && !incoming) return null;
   return (cur) => {
     const updatedAt = nextTimestamp(cur.updatedAt, src.updatedAt);
     if (src.reset === true) {
       return sanitizeStudioPrefs({ updatedAt, installEpoch: `ep_${crypto.randomBytes(6).toString('hex')}` });
     }
-    const raw = src.replace === true ? (src.prefs ?? src) : src;
+    // A missing, old or competing same-revision snapshot cannot overwrite a committed change.
+    const projectHub = incoming && incoming.rev > cur.projectHub.rev ? incoming : cur.projectHub;
     // A delayed full snapshot must not roll back a more recent UI patch.
     const staleUi = src.replace === true && cur.uiPrefsUpdatedAt > 0 &&
       !(Number(raw.uiPrefsUpdatedAt) >= cur.uiPrefsUpdatedAt);
@@ -195,18 +200,20 @@ function buildStudioPrefsUpdate(payload) {
       ui.uiPrefsUpdatedAt = nextTimestamp(cur.uiPrefsUpdatedAt, src.updatedAt);
     }
     return sanitizeStudioPrefs({
-      ...(src.replace === true ? {} : cur), ...raw, ...ui, installEpoch: cur.installEpoch,
+      ...(src.replace === true ? {} : cur), ...raw, ...ui, projectHub, installEpoch: cur.installEpoch,
       updatedAt,
     });
   };
 }
 
 export function saveStudioPrefs(payload, opts = {}) {
-  return updateStudioPrefs(opts, buildStudioPrefsUpdate(payload));
+  const update = buildStudioPrefsUpdate(payload);
+  return update ? updateStudioPrefs(opts, update) : { ok: false, error: 'invalid_project_hub' };
 }
 
 export async function saveStudioPrefsAsync(payload, opts = {}) {
-  return updateStudioPrefsAsync(opts, buildStudioPrefsUpdate(payload));
+  const update = buildStudioPrefsUpdate(payload);
+  return update ? updateStudioPrefsAsync(opts, update) : { ok: false, error: 'invalid_project_hub' };
 }
 
 export function rebuildBundleIfNeeded() {

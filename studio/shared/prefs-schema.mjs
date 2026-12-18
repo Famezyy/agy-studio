@@ -1,7 +1,73 @@
 /**
  * Single Source of Truth for AGY Studio (`agy-studio`) Preferences Schema & Sanitization.
- * Pure zero-dependency ESM safe for both Node (daemon/build) and Browser (esbuild bundle).
+ * Pure ESM safe for both Node (daemon/build) and Browser (esbuild bundle).
  */
+import { REMOTE_HOST_ID_RE } from '../../remote/shared/protocol.mjs';
+
+export const DEFAULT_PROJECT_HUB = Object.freeze({
+  v: 1, rev: 0, groups: Object.freeze([]), categories: Object.freeze([]),
+});
+
+const validText = s => typeof s === 'string' && s.length > 0 && s === s.trim() && !/[\x00-\x1f\x7f]/.test(s);
+
+export function canonicalInstanceKey(machineKey, nativeProjectId) {
+  if (machineKey !== 'local') {
+    const host = typeof machineKey === 'string' && machineKey.startsWith('rc~') && machineKey.slice(3);
+    if (!host || !REMOTE_HOST_ID_RE.test(host) || host.includes('..')) return '';
+  }
+  // Host IDs may contain colons, including the separator. Native IDs remain opaque.
+  return validText(nativeProjectId) ? machineKey.replaceAll(':', '%3A') + '::' + nativeProjectId : '';
+}
+
+export function parseInstanceKey(key) {
+  const split = typeof key === 'string' ? key.indexOf('::') : -1;
+  if (split < 1) return null;
+  const machineKey = key.slice(0, split).replaceAll('%3A', ':');
+  const nativeProjectId = key.slice(split + 2);
+  return canonicalInstanceKey(machineKey, nativeProjectId) === key ? { machineKey, nativeProjectId } : null;
+}
+
+export const isValidInstanceKey = key => Boolean(parseInstanceKey(key));
+
+// Reads can fall back to defaults. Writes must reject the entire invalid change.
+export function validateProjectHubPrefs(raw) {
+  if (raw?.v !== 1 || !Number.isSafeInteger(raw.rev) || raw.rev < 0 ||
+      !Array.isArray(raw.groups) || raw.groups.length > 128 ||
+      !Array.isArray(raw.categories) || raw.categories.length > 512) return null;
+  const groups = [], categories = [];
+  const ids = new Set(), memberships = new Set(), overrides = new Set();
+  for (const group of raw.groups) {
+    const { id, members } = group || {};
+    if (!validText(id) || ids.has(id) || !Array.isArray(members) ||
+        members.length < 2 || memberships.size + members.length > 512) return null;
+    ids.add(id);
+    for (const member of members) {
+      if (!isValidInstanceKey(member) || memberships.has(member)) return null;
+      memberships.add(member);
+    }
+    groups.push({ id, members: [...members] });
+  }
+  for (const category of raw.categories) {
+    const { scope, key, value } = category || {};
+    if (!['group', 'instance', 'series'].includes(scope) || !validText(key) ||
+        (scope === 'instance' && !isValidInstanceKey(key)) ||
+        (scope === 'group' && !ids.has(key)) || !['core', 'routine'].includes(value)) return null;
+    const token = scope + ':' + key;
+    if (overrides.has(token)) return null;
+    overrides.add(token);
+    categories.push({ scope, key, value });
+  }
+  const clean = { v: 1, rev: raw.rev, groups, categories };
+  const json = JSON.stringify(clean);
+  if (json.length > 65536) return null;
+  const bytes = typeof TextEncoder === 'function' ? new TextEncoder().encode(json).length
+    : encodeURIComponent(json).replace(/%../g, '_').length;
+  return bytes <= 65536 ? clean : null;
+}
+
+export function sanitizeProjectHubPrefs(raw) {
+  return validateProjectHubPrefs(raw) || { v: 1, rev: 0, groups: [], categories: [] };
+}
 
 export const AUTONOMY_PROFILE_PRESETS = Object.freeze({
   solo: Object.freeze({
@@ -179,6 +245,7 @@ export const DEFAULT_STUDIO_PREFS = Object.freeze({
   uiModules: DEFAULT_UI_MODULES,
   cjkFontScale: '95',
   uiState: Object.freeze({}),
+  projectHub: DEFAULT_PROJECT_HUB,
   installEpoch: '',
 });
 
@@ -631,6 +698,7 @@ export function sanitizeStudioPrefs(raw, defaults = DEFAULT_STUDIO_PREFS) {
     },
     cjkFontScale: ui.cjkFontScale ?? DEFAULT_STUDIO_PREFS.cjkFontScale,
     uiState: ui.uiState,
+    projectHub: sanitizeProjectHubPrefs(src.projectHub),
     installEpoch: sanitizeMetaString(src.installEpoch, def.installEpoch ?? ''),
     ...(uiPrefsUpdatedAt > 0 ? { uiPrefsUpdatedAt } : {}),
   };

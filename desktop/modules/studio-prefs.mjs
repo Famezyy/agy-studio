@@ -9,6 +9,7 @@ import {
   SEL_BUTTON_MODEL_SELECTOR_TRIGGER,
 } from '../core/dom.mjs';
 import { DEFAULT_STUDIO_PREFS, buildAutonomyProfilePatch, resolveAutonomyProfileState, sanitizeStudioPrefs } from '../../studio/shared/prefs-schema.mjs';
+import { validateProjectHubPrefs } from '../../studio/shared/project-hub-schema.mjs';
 import { desktopRpc } from '../../studio/shared/rpc-client.mjs';
 
 export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEffects, cfgMods, pendingHostSeed, desktop = globalThis.window?.__agyStudio, onQuotaDisplayChange } = {}) {
@@ -67,6 +68,14 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
   applyDomEffects(state);
   pushSidecarPrefs(state);
 
+  let lastHub = state.projectHub;
+  subscribe(() => {
+    if (JSON.stringify(lastHub) !== JSON.stringify(state.projectHub)) {
+      lastHub = state.projectHub;
+      desktop?.projects?.syncProjectActivity?.();
+    }
+  });
+
   function notify(reason = 'change') {
     const snap = cloneJson(state);
     for (const fn of Array.from(listeners)) { try { fn(snap, reason); } catch {} }
@@ -113,6 +122,7 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
     if (disposed || seq !== saveSeq || pendingPatch || sentLocalSeq !== localSeq) return;
     if (res && res.ok && res.prefs && typeof res.prefs === 'object') {
       const confirmed = sanitizeLocal(res.prefs);
+      if (confirmed.projectHub.rev < state.projectHub.rev) confirmed.projectHub = state.projectHub;
       if (confirmed.updatedAt >= state.updatedAt) {
         const drifted =
           JSON.stringify(Object.assign({}, confirmed, { updatedAt: 0 })) !==
@@ -217,6 +227,12 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
     if (!isRecord(partial)) return state;
     const prevCodexPluginEnabled = Boolean(state.codexPluginEnabled);
     const rawPatch = Object.assign({}, partial);
+    if (Object.hasOwn(rawPatch, 'projectHub')) {
+      const hub = validateProjectHubPrefs(rawPatch.projectHub);
+      if (!hub || hub.rev <= state.projectHub.rev) return state;
+      rawPatch.projectHub = hub;
+      immediate = true;
+    }
     const nextTs = Math.max(Date.now(), (state.updatedAt || 0) + 1);
     const next = sanitizeLocal(Object.assign({}, state, rawPatch, { updatedAt: nextTs }));
     localSeq += 1;
@@ -248,6 +264,7 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
     const prevCodexPluginEnabled = Boolean(state.codexPluginEnabled);
     const nextTs = Math.max(Date.now(), (state.updatedAt || 0) + 1);
     const next = sanitizeLocal(Object.assign({}, nextRaw || {}, { updatedAt: nextTs }));
+    if (next.projectHub.rev <= state.projectHub.rev) next.projectHub = state.projectHub;
     localSeq += 1;
     resetEpoch += 1;
     cancelPendingSave();
@@ -329,6 +346,7 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
         if (pendingPatch || localSeq !== startLocalSeq || saveSeq !== startSaveSeq) return;
         if (pendingRetryPatch || pendingRetryFull) return;
         const remote = sanitizeLocal(res.prefs);
+        if (remote.projectHub.rev < state.projectHub.rev) remote.projectHub = state.projectHub;
         if (JSON.stringify(remote) === JSON.stringify(state)) return;
         localSeq += 1;
         state = remote;
