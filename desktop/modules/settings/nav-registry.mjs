@@ -27,10 +27,10 @@ export const SETTINGS_CATEGORIES = Object.freeze([
   }),
   Object.freeze({
     id: 'rules',
-    titleZh: '规范与安全',
-    titleEn: 'Rules & Safety',
-    descZh: '行为规范、项目记忆、命令与 Git 保护',
-    descEn: 'Guidelines, memory, commands & Git safety',
+    titleZh: '安全与行为',
+    titleEn: 'Safety & Behavior',
+    descZh: '行为准则、记忆开关、命令与 Git 保护',
+    descEn: 'Conduct, memory switch, commands & Git safety',
   }),
   Object.freeze({
     id: 'appearance',
@@ -101,7 +101,6 @@ export const LEGACY_VIEW_ALIASES = Object.freeze({
   'models-theme': 'models',
   'models-tiers': 'models-catalog',
   'models-hidden': 'models-catalog',
-  'working-guidelines': 'rules',
   'workspace-git-workflow': 'rules-git-repos',
   'appearance-studio': 'appearance-wallpaper',
 });
@@ -113,7 +112,7 @@ const VIEW_LOADERS = Object.freeze({
   'models-catalog': Object.freeze([]),
   'models-codex': Object.freeze(['codex']),
   automation: Object.freeze([]),
-  rules: Object.freeze(['guidelines', 'git']),
+  rules: Object.freeze(['git']),
   'rules-git-repos': Object.freeze(['git']),
   appearance: Object.freeze([]),
   'appearance-wallpaper': Object.freeze(['appearance']),

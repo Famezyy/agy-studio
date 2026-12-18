@@ -464,6 +464,83 @@ html[data-ag-projects-open="true"] body button[data-testid="toggle-aux-sidebar"]
   grid-column: 1 / -1; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3;
   overflow: hidden; overflow-wrap: anywhere; font-size: 12.5px; line-height: 1.55; color: var(--agy-secondary);
 }
+#ag-claude-projects-view .ag-pd-mem-mount-btn {
+  width: 100%; padding: 6px 9px; margin-bottom: 4px; border-radius: 8px; font-size: 11.5px; font-weight: 500;
+  text-align: start; cursor: pointer; color: #b45309;
+  background: rgb(217 119 6 / 10%); border: 1px solid rgb(217 119 6 / 26%);
+}
+:is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #ag-claude-projects-view .ag-pd-mem-mount-btn {
+  color: #fbbf24; background: rgb(251 191 36 / 10%); border-color: rgb(251 191 36 / 25%);
+}
+#ag-claude-project-modal .ag-pm-doc-dialog {
+  width: min(720px, calc(100vw - 40px)); max-height: min(82vh, 760px);
+  display: flex; flex-direction: column; gap: 12px;
+}
+#ag-claude-project-modal .ag-pm-doc-hdr-actions { display: inline-flex; align-items: center; gap: 8px; }
+#ag-claude-project-modal .ag-pm-doc-sm-btn { padding: 4px 10px; font-size: 12px; min-height: 26px; }
+#ag-claude-project-modal .ag-pm-doc-chip {
+  padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 500;
+  background: rgb(128 128 124 / 12%); color: var(--agy-secondary);
+}
+#ag-claude-project-modal .ag-pm-doc-editor-wrap {
+  display: flex; flex-direction: column; gap: 8px; flex: 1 1 auto; min-height: 0; overflow-y: auto;
+}
+#ag-claude-project-modal .ag-pm-doc-banner {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;
+  padding: 8px 11px; border-radius: 9px; font-size: 12px;
+  border: 1px solid rgb(128 128 124 / 20%); background: rgb(128 128 124 / 7%);
+}
+#ag-claude-project-modal .ag-pm-doc-banner.is-ok {
+  border-color: rgb(22 163 74 / 28%); background: rgb(22 163 74 / 9%); color: #15803d;
+}
+:is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #ag-claude-project-modal .ag-pm-doc-banner.is-ok {
+  color: #4ade80;
+}
+#ag-claude-project-modal .ag-pm-doc-banner.is-warn {
+  border-color: rgb(217 119 6 / 30%); background: rgb(217 119 6 / 9%); color: #b45309;
+}
+:is(html[data-ag-theme-mode="dark"], html.dark, body.dark) #ag-claude-project-modal .ag-pm-doc-banner.is-warn {
+  color: #fbbf24;
+}
+#ag-claude-project-modal .ag-pm-doc-textarea {
+  width: 100%; min-height: 320px; max-height: 48vh; resize: vertical; box-sizing: border-box;
+  padding: 12px 13px; border-radius: 10px; border: 1px solid rgb(128 128 124 / 24%);
+  background: var(--agy-bg, transparent); color: var(--agy-ink, inherit);
+  font: 12.5px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; tab-size: 2;
+}
+#ag-claude-project-modal .ag-pm-doc-meta {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11.5px;
+}
+#ag-claude-project-modal .ag-pm-doc-muted { color: var(--agy-secondary); font-size: 12px; }
+#ag-claude-project-modal .ag-pm-doc-dirty { color: #d97706; font-weight: 500; font-size: 11.5px; }
+#ag-claude-project-modal .ag-pm-doc-empty { padding: 18px 4px; color: var(--agy-secondary); font-size: 13px; }
+#ag-claude-project-modal .ag-pm-doc-list {
+  display: flex; flex-direction: column; gap: 10px; overflow-y: auto; max-height: 55vh;
+}
+#ag-claude-project-modal .ag-pm-doc-card {
+  display: flex; flex-direction: column; gap: 8px; padding: 11px 13px; border-radius: 10px;
+  border: 1px solid rgb(128 128 124 / 20%); background: rgb(128 128 124 / 5%);
+}
+#ag-claude-project-modal .ag-pm-doc-card-hdr { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+#ag-claude-project-modal .ag-pm-doc-card-title { font-size: 13px; font-weight: 600; flex: 1 1 auto; }
+#ag-claude-project-modal .ag-pm-doc-diff summary { cursor: pointer; font-size: 12px; color: var(--agy-secondary); }
+#ag-claude-project-modal .ag-pm-doc-pre {
+  margin: 6px 0 0; padding: 8px 10px; border-radius: 8px; font-size: 11.5px; line-height: 1.45;
+  white-space: pre-wrap; word-break: break-word; background: rgb(128 128 124 / 8%);
+}
+#ag-claude-project-modal .ag-pm-doc-card-actions { display: flex; gap: 8px; }
+#ag-claude-project-modal .ag-pm-doc-locks { display: flex; flex-direction: column; gap: 10px; }
+#ag-claude-project-modal .ag-pm-doc-counts { display: flex; flex-wrap: wrap; gap: 6px; }
+#ag-claude-project-modal .ag-pm-doc-lock-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+#ag-claude-project-modal .ag-pm-doc-lock-item { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px; padding: 6px 9px; border-radius: 8px; background: rgb(128 128 124 / 7%); font-size: 12px; }
+#ag-claude-project-modal .ag-pm-doc-lock-kind { font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 5px; background: rgb(128 128 124 / 15%); }
+#ag-claude-project-modal .ag-pm-doc-lock-lbl { font: 11.5px/1.4 ui-monospace, monospace; }
+#ag-claude-project-modal .ag-pm-doc-lock-quote { color: var(--agy-secondary); font-size: 11.5px; }
+#ag-claude-project-modal .ag-pm-doc-locks-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+#ag-claude-project-modal .ag-pm-doc-notes-disc summary { cursor: pointer; font-size: 12px; color: var(--agy-secondary); }
+#ag-claude-project-modal .ag-pm-doc-note-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px; border-radius: 7px; background: rgb(128 128 124 / 6%); font-size: 12px; }
+#ag-claude-project-modal .ag-pm-doc-note-txt { flex: 1 1 auto; min-width: 0; }
+#ag-claude-project-modal .ag-pm-doc-error { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 #ag-claude-projects-view :is(.ag-pd-chip, .ag-pd-chat-usage) {
   flex: none; padding: 2px 7px; white-space: nowrap; border-radius: 999px;
   font-size: 11.5px; font-weight: 500; font-variant-numeric: tabular-nums;

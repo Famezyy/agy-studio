@@ -36,6 +36,10 @@ function listContexts(payload) {
 defineRpc('project.context.list', { handler: listContexts });
 defineRpc('project.context.read', { handler: ({ dirPath }) => readProjectContext(dirPath) });
 defineRpc('project.context.save', { handler: (payload) => saveProjectContext(payload) });
+defineLazyService(
+  ['project.doc.read', 'project.doc.save', 'project.doc.mountMemoryIndex'],
+  () => import('../../services/project-doc-service.mjs'), 'handleProjectDocRpc'
+);
 defineRpc('project.workspace.read', {
   handler: ({ dirPath, force, worktreePath }) => readProjectWorkspaceStatusAsync(dirPath, {
     force: Boolean(force),

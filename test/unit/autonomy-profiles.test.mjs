@@ -297,7 +297,7 @@ test('Studio Settings flattened 7-category L1, zero profile cards, and clean aut
     assert.equal(zhHost.querySelector('[data-ms-action="reset-autonomy-profile"]'), null);
     assert.deepEqual(Array.from(zhHost.querySelectorAll('.agy-ms-cat[data-ms-nav]')).map(el => el.getAttribute('data-ms-nav')), ['chat', 'models', 'automation', 'rules', 'appearance', 'remote', 'system']);
     assert.match(zhHost.textContent, /对话与界面/); assert.match(zhHost.textContent, /模型与工具/);
-    assert.match(zhHost.textContent, /协作与自动化/); assert.match(zhHost.textContent, /规范与安全/);
+    assert.match(zhHost.textContent, /协作与自动化/); assert.match(zhHost.textContent, /安全与行为/);
 
     const l2ModelsHost = document.createElement('div');
     l2ModelsHost.appendChild(renderL2Models(studioPrefs.get(), { families: [], executors: [] }, {

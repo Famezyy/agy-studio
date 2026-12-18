@@ -3,6 +3,7 @@ export {
   COMPLETED_CHECKPOINT_STATUSES,
   CONSENT_TTL_MS,
   CASE_INSENSITIVE_FS,
+  isDuplicateProjectMemory,
   isCompletedCheckpointStep,
   selectPrioritizedAnchors,
   sha1Short,

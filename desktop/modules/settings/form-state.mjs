@@ -1,6 +1,6 @@
-import { callGuidelinesRpc, rpcReady } from '../../core/ui-helpers.mjs';
+import { rpcReady } from '../../core/ui-helpers.mjs';
 import { dropAttr, findAll, findOne, readAttr, writeAttr, ATTR_ARIA_CHECKED } from '../../core/dom.mjs';
-import { getActiveRouteCid, resolveActiveWorkspacePath, asText, isRecord, isString, readText } from '../../core/env.mjs';
+import { asText, isRecord, isString } from '../../core/env.mjs';
 import { desktopRpc } from '../../../studio/shared/rpc-client.mjs';
 
 export const SEL_MS_CODEX_INPUT_API_KEY = '[data-ms-codex-input="apiKey"]';
@@ -38,33 +38,6 @@ export function loadGitWorkflowStatusIfNeeded(state, viewName, onLoaded) {
   if (viewName === 'rules' || viewName === 'rules-git-repos' || viewName === 'workspace' || viewName === 'workspace-git-workflow') {
     loadOnce(state, 'gitWorkflowLoading', 'gitWorkflowStatus', () => desktopRpc.git.policy.get(), onLoaded);
   }
-}
-
-export function resolveGuidelinesRepoRoot(state) {
-  const override = readText(state?.guidelinesRepoOverride);
-  return override || resolveActiveWorkspacePath() || '';
-}
-
-export function loadWorkingGuidelinesIfNeeded(state, viewName, onLoaded, { force = false } = {}) {
-  if (!state || (viewName !== 'rules' && viewName !== 'working-guidelines')) return;
-  const repoRoot = resolveGuidelinesRepoRoot(state), cascadeId = getActiveRouteCid() || '';
-  const loadKey = `${repoRoot}|${cascadeId}`;
-  if (!force && (state._guidelinesLoadedKey === loadKey || (state.guidelinesLoading && state._guidelinesLoadingKey === loadKey))) return;
-  if (repoRoot && state.guidelinesData?.repoRoot && state.guidelinesData.repoRoot !== repoRoot) { state.guidelinesData = null; }
-  if (!desktopRpc.isAvailable?.()) return;
-  state.guidelinesLoading = true;
-  state._guidelinesLoadingKey = loadKey;
-  const seq = (state._guidelinesSeq = (state._guidelinesSeq || 0) + 1);
-  callGuidelinesRpc('get', { repoRoot, cascadeId }, { timeoutMs: 8000 }).catch(() => null).then(
-    (res) => {
-      if (seq !== state._guidelinesSeq) return;
-      state.guidelinesLoading = false;
-      state._guidelinesLoadingKey = '';
-      state._guidelinesLoadedKey = loadKey;
-      if (res?.ok) state.guidelinesData = res;
-      onLoaded?.();
-    }
-  );
 }
 
 export function buildCodexFormDraft(ch) {

@@ -3,18 +3,17 @@
  */
 import {
   SEL_MS_CODEX_INPUT_API_KEY, loadAppearancePresetsIfNeeded, loadGitWorkflowStatusIfNeeded,
-  resolveGuidelinesRepoRoot, loadWorkingGuidelinesIfNeeded, buildCodexFormDraft, ensureCodexForm,
-  captureCodexFormInputs, restoreCodexApiKey, clearSensitiveSettingsDrafts, formatCodexSaveError,
-  loadCodexStatusIfNeeded,
+  buildCodexFormDraft, ensureCodexForm, captureCodexFormInputs, restoreCodexApiKey,
+  clearSensitiveSettingsDrafts, formatCodexSaveError, loadCodexStatusIfNeeded,
 } from './form-state.mjs';
-import { callGuidelinesRpc, dispatchWindowCustomEvent as emitWindowEvent, rpcReady } from '../../core/ui-helpers.mjs';
+import { dispatchWindowCustomEvent as emitWindowEvent, rpcReady } from '../../core/ui-helpers.mjs';
 import {
   appendNode, bindEvent, findAll, findOne, hasAttr, nearest, newElement, readAttr, unbindEvent, writeAttr,
   ATTR_AG_UX_LANG, ATTR_ARIA_CHECKED, ATTR_MS_CODEX_EFFORT, ATTR_MS_CODEX_MODE, ATTR_MS_CODEX_MODEL, ATTR_MS_HOST,
   ATTR_MS_REMOTE_PAIR_ROLE, ATTR_MS_REMOTE_PAIR_TTL, ATTR_MS_REMOTE_PROXY_LOC, ATTR_MS_REMOTE_TRANSPORT,
-  ATTR_MS_WF_PROJ_MODE, ATTR_MS_WF_PROJ_REMOTE_KILL, ATTR_OPEN, EVENT_CODEX_STATUS_UPDATED, EVENT_GUIDELINES_UPDATED,
+  ATTR_MS_WF_PROJ_MODE, ATTR_MS_WF_PROJ_REMOTE_KILL, ATTR_OPEN, EVENT_CODEX_STATUS_UPDATED,
 } from '../../core/dom.mjs';
-import { getActiveRouteCid, resolveActiveWorkspacePath, asList, asText, isArray, isCallable, isFiniteNumber, isNumeric, isRecord, isString, trimText } from '../../core/env.mjs';
+import { resolveActiveWorkspacePath, asList, asText, isArray, isCallable, isFiniteNumber, isNumeric, isRecord, isString, trimText } from '../../core/env.mjs';
 import { isSameRepoAllowlistPath, normalizeRepoAllowlistPath } from '../../../studio/shared/prefs-schema.mjs';
 import { desktopRpc } from '../../../studio/shared/rpc-client.mjs';
 import { setAppearanceRangeVar } from '../appearance.mjs';
@@ -27,7 +26,7 @@ const ATTR_MS_SEG_VAL = 'data-ms-seg-val', ATTR_MS_WP = 'data-ms-wp';
 const UI_AGY_AP_DROP_ACTIVE = 'agy-ap-drop-active';
 
 export {
-  loadAppearancePresetsIfNeeded, loadGitWorkflowStatusIfNeeded, loadWorkingGuidelinesIfNeeded, clearSensitiveSettingsDrafts, loadCodexStatusIfNeeded,
+  loadAppearancePresetsIfNeeded, loadGitWorkflowStatusIfNeeded, clearSensitiveSettingsDrafts, loadCodexStatusIfNeeded,
   loadRemoteControlStatusIfNeeded, loadStudioVersionInfoIfNeeded, stopRemotePairingTimer, stopUpdateStatusPolling,
 };
 
@@ -187,10 +186,6 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
     const res = await desktopRpc.git.policy.set(patch, { timeoutMs: 5000 });
     if (res?.ok) {
       state.gitWorkflowStatus = res;
-      if (state.guidelinesData) {
-        state._guidelinesLoadedKey = '';
-        if (qs('[data-ms-gl-view="1"]')) loadWorkingGuidelinesIfNeeded(state, 'rules', rerender, { force: true });
-      }
       rerender();
       flashToast(okZh, okEn);
     } else if (res?.error === 'policy_locked' || res?.retryable) {
@@ -263,16 +258,6 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
       }
       const navBtn = nearest(target, '[data-ms-nav]');
       if (navBtn) { pushView(attr(navBtn, 'data-ms-nav')); return; }
-      const glRevealBtn = nearest(target, '[data-ms-gl-reveal]');
-      if (glRevealBtn) {
-        if (!hasRpc()) { flashPartial(); return; }
-        const targetPath = attr(glRevealBtn, 'data-ms-gl-reveal') || '';
-        const dirPath = attr(glRevealBtn, 'data-ms-gl-reveal-dir') || state.guidelinesData?.repoRoot || resolveGuidelinesRepoRoot(state);
-        if (!targetPath) return;
-        const res = await desktopRpc.host?.file?.reveal?.({ targetPath, ...(dirPath ? { dirPath } : {}) }, { timeoutMs: 8000 });
-        if (!res?.ok) flashToast('无法打开文件位置', 'Could not reveal file', 'error');
-        return;
-      }
       if (await handleRemoteSettingsClick(target, root, { state, renderActiveHost, flashToast })) return;
       if (await handleUpdateSettingsClick(target, { state, renderActiveHost, flashToast })) return;
       if (nearest(target, '[data-ms-codex-refresh]')) {
@@ -318,62 +303,6 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
         } else if (act === 'open-mcp-servers') {
           if (isCallable(openMcpServers)) openMcpServers();
           else doc?.querySelector?.('[data-testid="plugins-button"], a[href^="/customizations"]')?.click?.();
-        } else if (act === 'gl-apply-proposal' || act === 'gl-dismiss-proposal') {
-          if (!hasRpc()) { flashPartial(); return; }
-          if (state.guidelinesBusy) return;
-          const proposalId = attr(actionBtn, 'data-ms-gl-proposal-id') || '';
-          if (!proposalId) return;
-          const cascadeId = attr(actionBtn, 'data-ms-gl-proposal-cid') || getActiveRouteCid() || '';
-          const repoRoot = state.guidelinesData?.repoRoot || resolveGuidelinesRepoRoot(state);
-          const isApply = act === 'gl-apply-proposal';
-          state.guidelinesBusy = true;
-          rerender();
-          let res = null;
-          try {
-            res = await callGuidelinesRpc(isApply ? 'save' : 'dismiss', { proposalId, cascadeId, repoRoot }, { timeoutMs: 8000 });
-          } finally { state.guidelinesBusy = false; }
-          if (res?.ok) {
-            if (state.guidelinesData && isArray(state.guidelinesData.pendingProposals)) {
-              state.guidelinesData = {
-                ...state.guidelinesData,
-                pendingProposals: state.guidelinesData.pendingProposals.filter((it) => (it?.proposalId || it?.id) !== proposalId),
-              };
-            }
-            state._guidelinesLoadedKey = '';
-            emitWindowEvent(EVENT_GUIDELINES_UPDATED);
-            rerender();
-            loadWorkingGuidelinesIfNeeded(state, 'rules', rerender, { force: true });
-            flashToast(isApply ? '✓ 已采纳规则更新' : '已忽略规则建议', isApply ? '✓ Rule update applied' : 'Proposal dismissed');
-          } else {
-            rerender();
-            flashToast(isApply ? '采纳规则失败，请重试' : '忽略失败，请重试', isApply ? 'Failed to apply rule update' : 'Dismiss failed. Try again.', 'error');
-          }
-        } else if (act === 'gl-undo-note') {
-          if (!hasRpc()) { flashPartial(); return; }
-          if (state.guidelinesBusy) return;
-          const noteId = attr(actionBtn, 'data-ms-gl-note-id') || '';
-          if (!noteId) return;
-          const cascadeId = attr(actionBtn, 'data-ms-gl-note-cid') || getActiveRouteCid() || '';
-          const repoRoot = state.guidelinesData?.repoRoot || resolveGuidelinesRepoRoot(state);
-          state.guidelinesBusy = true;
-          rerender();
-          let res = null;
-          try { res = await callGuidelinesRpc('undo', { noteId, cascadeId, repoRoot }, { timeoutMs: 6000 }); } finally { state.guidelinesBusy = false; }
-          if (res?.ok) {
-            if (state.guidelinesData) {
-              const dropNote = (arr) => (isArray(arr) ? arr.filter((n) => (n?.noteId || n?.id) !== noteId) : arr);
-              state.guidelinesData = {
-                ...state.guidelinesData,
-                recentNotes: dropNote(state.guidelinesData.recentNotes),
-                ...(state.guidelinesData.memory ? { memory: { ...state.guidelinesData.memory, recentNotes: dropNote(state.guidelinesData.memory.recentNotes) } } : {}),
-              };
-            }
-            state._guidelinesLoadedKey = '';
-            emitWindowEvent(EVENT_GUIDELINES_UPDATED);
-            rerender();
-            loadWorkingGuidelinesIfNeeded(state, 'rules', rerender, { force: true });
-            flashToast('✓ 已撤销项目备忘', '✓ Memory note undone');
-          } else { rerender(); flashToast('撤销失败，请重试', 'Undo failed. Try again.', 'error'); }
         } else if (act === 'close-drawer') { clearSensitiveSettingsDrafts(state, root); closeDrawer({ restore: true }); } else if (act === 'export') {
           const url = URL.createObjectURL(new Blob([JSON.stringify(studioPrefs.exportConfig(), null, 2) + '\n'], { type: 'application/json' }));
           const a = newElement('a');
@@ -553,10 +482,6 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
           } else if (key === 'fastIoRulesEnabled') {
             if (!hasRpc()) flashLocal();
             else if (isFastIoOk(await syncFastIo(nextVal), nextVal)) {
-              if (state.guidelinesData) {
-                state._guidelinesLoadedKey = '';
-                if (qs('[data-ms-gl-view="1"]')) loadWorkingGuidelinesIfNeeded(state, 'rules', rerender, { force: true });
-              }
               flashToast(nextVal ? '已启用通用行为准则，新对话生效' : '已关闭通用行为准则，重启后完全生效', nextVal ? 'General agent conduct enabled for new chats' : 'General agent conduct disabled. Restart to apply fully.');
             } else flashSyncFail();
           } else if (key === 'conversationMemoryEnabled') {

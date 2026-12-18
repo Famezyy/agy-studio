@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import {
   CASE_INSENSITIVE_FS, findFastUpwardLocks, findGitRootsNoSpawn,
   getSafeCid, hasValidLockedFileConsent, isConversationMemoryEnabled, isDeterministicLocksEnabled,
-  isInsideDirPath, isSafeBoundedRegex, loadConvAnchorState,
+  isDuplicateProjectMemory, isInsideDirPath, isSafeBoundedRegex, loadConvAnchorState,
   matchesShellScope, normalizeLocksSchema, normalizeRelCompare, resolveAnchorPaths,
   resolveProjectShellLocksMode, touchPluginPulse, writeAtomicJson, writeAtomicText,
 } from './lib/anchor-paths.mjs';
@@ -130,27 +130,27 @@ function appendJournal(paths, file, entry) {
 function saveNote(paths, state, entry) {
   if (Number(state.memoryNoteCount || 0) >= 3) return;
   const { repoRoot, topic, cid, createdAt, noteId, relPath } = entry;
+  const text = singleLine(entry.text);
+  if (isDuplicateProjectMemory(paths, repoRoot, topic, text)) return false;
   const card = path.join(repoRoot, relPath), index = path.join(path.dirname(card), 'MEMORY.md');
   // Never follow a repository link into an unrelated directory or a protected document.
   for (const file of [path.join(repoRoot, '.agents'), path.dirname(card), card, index]) {
     if (fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) return;
   }
   const read = file => fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
-  const lines = read(index).split(/\r?\n/).filter(Boolean), link = `- [${topic}](${relPath})`;
-  const destination = `](${relPath.toLowerCase()})`;
-  let preferred = link, longestDescription = 0;
-  const entries = lines.filter(line => {
-    const pos = line.toLowerCase().indexOf(destination);
-    if (pos < 0) return true;
-    const length = line.slice(pos + destination.length).trim().length;
-    if (length > longestDescription) {
-      preferred = line;
-      longestDescription = length;
-    }
+  const destinations = [`](${topic.toLowerCase()}.md)`, `](${relPath.toLowerCase()})`];
+  let existingSummary = '';
+  const entries = read(index).split(/\r?\n/).filter(line => {
+    const lower = line.toLowerCase();
+    const link = destinations.find(dest => lower.includes(dest));
+    if (!link) return Boolean(line);
+    const description = line.slice(lower.indexOf(link) + link.length).trim().replace(/^[—–-]\s*/, '');
+    if (description.length > existingSummary.length) existingSummary = description;
     return false;
   });
-  entries.push(preferred);
-  const date = new Date(createdAt).toISOString().slice(0, 10), text = singleLine(entry.text);
+  const summary = existingSummary || text.slice(0, 72);
+  entries.push(`- [${topic}](${topic}.md) — ${summary}`);
+  const date = new Date(createdAt).toISOString().slice(0, 10);
   const bullet = `- [${date}] ${text} <!-- note:${noteId} cid:${cid.slice(0, 8)} -->\n`;
   // On case-insensitive volumes the "memory" card and the index share one file.
   if (topic === 'memory' && !fs.existsSync(index)) writeAtomicText(index, '');

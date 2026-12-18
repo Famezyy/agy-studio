@@ -26,7 +26,7 @@ const chat = summary => ({
 const local = { id: 'repo', name: 'MAGA', folderUris: ['file:///repo'] };
 const twin = { id: 'repo', locationId: 'rc~home', name: 'agy-studio' };
 
-function launch(t, { usage, guidelines, sidebarActions, modelEffortPicker = true,
+function launch(t, { usage, guidelines, rpcHandler, sidebarActions, modelEffortPicker = true,
   summaries, projects = [local, twin], savedDismissals,
   stateDir, noStore = false, disconnected = false } = {}) {
   if (!stateDir) {
@@ -68,8 +68,12 @@ function launch(t, { usage, guidelines, sidebarActions, modelEffortPicker = true
   window.ctx = { modules: { i18n: true, claudeUxProjects: true }, studioPrefs: prefs(), onCleanup() {} };
   if (!disconnected) window.__agProjectCall = (name, payload) => {
     calls.push({ name, payload: structuredClone(payload) });
+    if (rpcHandler) {
+      const custom = rpcHandler(name, payload);
+      if (custom !== undefined) return custom;
+    }
     if (name === 'studio.usage.get' && usage) return usage(payload);
-    if (name === 'studio.guidelines.get' && guidelines) return guidelines;
+    if (name === 'studio.guidelines.get' && guidelines) return typeof guidelines === 'function' ? guidelines(payload) : guidelines;
     if (name === 'studio.prefs.get') return { ok: true, prefs: prefs() };
     if (name === 'studio.prefs.save') return saveStudioPrefs(payload, { stateDir });
     return { ok: false, error: 'unknown_action' };
@@ -244,37 +248,128 @@ test('Guidelines scan supplies sorted memory files and rule descriptions to the 
   assert.deepEqual(guidelines.memory.topics, ['dead-ends.md', 'host-quirks.md'].map((name, i) => ({
     name, relPath: '.agents/memory/' + name, path: join(memory, name), lineCount: 3 - i,
   })));
-  const { all, click, window } = launch(t, { guidelines, stateDir });
+  const { all, click, find, window, requests } = launch(t, {
+    guidelines,
+    stateDir,
+    rpcHandler(name, payload) {
+      if (name === 'project.doc.read') return { ok: true, repoRoot, relPath: payload.relPath, absPath: join(repoRoot, payload.relPath), exists: true, content: '# Doc\n', hash: 'h1', lineCount: 1, bytes: 6 };
+      if (name === 'project.context.read') return { ok: true, instructions: '# Repo\n', files: [], extraFolders: [] };
+    },
+  });
   click(localCard);
   await settle();
   const rows = all('.ag-pd-rules-card .ag-pd-doc-group[open] .ag-pd-doc-row');
-  assert.deepEqual(rows.map(row => row.textContent), ['ui-pure-dom.md4 行Safe rendering', 'dead-ends.md3 行', 'host-quirks.md2 行']);
+  assert.deepEqual(rows.map(row => row.dataset.agPdDoc), ['.agents/rules/ui-pure-dom.md', '.agents/memory/MEMORY.md', '.agents/memory/dead-ends.md', '.agents/memory/host-quirks.md']);
   const drawer = t.mock.method(window.__agyStudio.settings, 'openDrawer', () => {});
-  for (const row of rows) row.click();
-  assert.equal(drawer.mock.callCount(), 3);
-  for (const call of drawer.mock.calls) {
-    assert.deepEqual(structuredClone(call.arguments), ['working-guidelines', { repoRoot: '/repo' }]);
-  }
+  rows[0].click();
+  await settle();
+  assert.equal(drawer.mock.callCount(), 0, 'clicking a project doc opens the in-place modal, never generic Settings');
+  assert.ok(find('#ag-claude-project-modal [data-ag-pd-modal="doc"]'));
+  assert.equal(requests('project.doc.read').at(-1)?.relPath, '.agents/rules/ui-pure-dom.md');
 });
 
-test('AC6 local actions reach the native annotation store and scoped Working guidelines', async t => {
+test('AC6 local actions reach native annotation store and in-place Project Doc Editor covers AGENTS.md, memory, proposals, locks & M2 mount', async t => {
   const calls = [];
-  const { click, window } = launch(t, {
+  let mounted = false;
+  let docHash = 'hash-v1';
+  let docContent = '- [2026-12-18] Initial pitfall\n';
+  let agentsBody = '# Repo Agents\n';
+  let proposals = [
+    { proposalId: 'prop-1', cid: 'c1', target: '.agents/rules/testing.md', why: 'Keep unit tests pure', diff: '+ - Keep unit tests pure.' },
+    { proposalId: 'prop-2', cid: 'c1', target: 'AGENTS.md', why: 'Short summaries', diff: '+ - Keep summaries short.' },
+  ];
+  let recentNotes = [{ noteId: 'note-1', cid: 'c1', topic: 'quirks', relPath: '.agents/memory/quirks.md', text: 'Initial pitfall' }];
+  const guidelines = () => ({
+    ok: true, repoRoot: '/repo', projectName: 'MAGA', memoryIndexMounted: mounted, memoryIndexRuleRel: mounted ? '.agents/rules/local-memory-index.md' : '',
+    rootAgents: { layer: 1, kind: 'root_agents', label: 'AGENTS.md', relPath: 'AGENTS.md', path: '/repo/AGENTS.md', exists: true, lineCount: 2 },
+    onDemandRules: [],
+    memory: { layer: 3, kind: 'memory', indexPath: '/repo/.agents/memory/MEMORY.md', exists: true, indexExists: true, topicCount: 1, topics: [{ name: 'quirks.md', relPath: '.agents/memory/quirks.md', lineCount: 1 }], recentNotes: [...recentNotes] },
+    recentNotes: [...recentNotes],
+    pendingProposals: [...proposals],
+    deterministicLocks: { present: true, locksFile: '/repo/.agents/locks.json', lockedFilesCount: 1, paramLocksCount: 0, bannedPatternsCount: 0, items: [{ kind: 'file', label: 'config/prod.json', quote: 'Read only' }] },
+  });
+  const { click, find, window, requests } = launch(t, {
+    guidelines,
     sidebarActions: { updateConversationAnnotations: (...args) => calls.push(structuredClone(args)) },
+    rpcHandler(name, payload) {
+      if (name === 'project.context.read') return { ok: true, instructions: agentsBody, files: [{ relPath: 'a.txt', name: 'a.txt' }], extraFolders: [] };
+      if (name === 'project.context.save') { agentsBody = payload.instructions; return { ok: true, instructions: agentsBody, files: payload.files, extraFolders: [] }; }
+      if (name === 'project.doc.read') return { ok: true, repoRoot: '/repo', relPath: payload.relPath, absPath: '/repo/' + payload.relPath, exists: true, content: docContent, hash: docHash, lineCount: 1, bytes: docContent.length };
+      if (name === 'project.doc.save') {
+        if (payload.baseHash !== docHash) return { ok: false, error: 'conflict_stale_hash', currentHash: docHash };
+        docContent = payload.content; docHash = 'hash-v2';
+        return { ok: true, repoRoot: '/repo', relPath: payload.relPath, absPath: '/repo/' + payload.relPath, exists: true, hash: docHash, lineCount: 2, bytes: docContent.length };
+      }
+      if (name === 'project.doc.mountMemoryIndex') { mounted = true; return { ok: true, mounted: true, memoryIndexMounted: true, relPath: '.agents/rules/local-memory-index.md' }; }
+      if (name === 'studio.guidelines.save') { proposals = proposals.filter(p => p.proposalId !== payload.proposalId); return { ok: true, status: 'applied' }; }
+      if (name === 'studio.guidelines.dismiss') { proposals = proposals.filter(p => p.proposalId !== payload.proposalId); return { ok: true, status: 'dismissed' }; }
+      if (name === 'studio.guidelines.undo') { recentNotes = recentNotes.filter(n => n.noteId !== payload.noteId); return { ok: true, undone: true }; }
+      if (name === 'host.file.reveal') return { ok: true };
+    },
   });
   click(localCard);
+  await settle();
   click('[data-action="pin"]');
   await settle();
   click('[data-action="archive"]');
   await settle();
   assert.deepEqual(calls, [['root', { pinned: true }, true], ['root', { archived: true }, true]]);
   const drawer = t.mock.method(window.__agyStudio.settings, 'openDrawer', () => {});
+
+  // 1. Open AGENTS.md in-place editor & save via project.context.save (single writer)
   click('.ag-pd-tools button:nth-child(2)');
-  click('.ag-pd-rules-card button');
-  assert.equal(drawer.mock.callCount(), 2);
-  for (const call of drawer.mock.calls) {
-    assert.deepEqual(structuredClone(call.arguments), ['working-guidelines', { repoRoot: '/repo' }]);
-  }
+  await settle();
+  assert.equal(drawer.mock.callCount(), 0);
+  const ta = find('#ag-pm-doc-textarea');
+  assert.equal(ta.value, '# Repo Agents\n');
+  ta.value = '# Updated Agents\n';
+  ta.dispatchEvent(new window.Event('input', { bubbles: true }));
+  click('[data-ag-pd-save]');
+  await settle();
+  assert.equal(requests('project.context.save').at(-1)?.instructions, '# Updated Agents\n');
+  click('[data-ag-pm-close]');
+
+  // 2. Open memory card, mount memory index (M2), undo a note, and save via project.doc.save with baseHash
+  click('[data-ag-pd-doc=".agents/memory/quirks.md"]');
+  await settle();
+  assert.ok(find('[data-ag-pd-mount-memory="1"]'));
+  click('[data-ag-pd-mount-memory="1"]');
+  await settle();
+  assert.equal(mounted, true);
+  click('[data-ag-pd-undo-note="note-1"]');
+  await settle();
+  assert.equal(requests('studio.guidelines.undo').at(-1)?.noteId, 'note-1');
+  const memTa = find('#ag-pm-doc-textarea');
+  memTa.value = '# Curated Quirks\n- Keep clean\n';
+  memTa.dispatchEvent(new window.Event('input', { bubbles: true }));
+  click('[data-ag-pd-save]');
+  await settle();
+  assert.equal(requests('project.doc.save').at(-1)?.baseHash, 'hash-v1');
+  click('[data-ag-pm-close]');
+
+  // 3. Review pending proposals in-place (apply + dismiss)
+  click('[data-ag-pd-pending]');
+  await settle();
+  assert.ok(find('[data-ag-pd-proposal="prop-1"]'));
+  click('[data-ag-pd-proposal-apply="prop-1"]');
+  await settle();
+  assert.equal(requests('studio.guidelines.save').at(-1)?.proposalId, 'prop-1');
+  click('[data-ag-pd-proposal-dismiss="prop-2"]');
+  await settle();
+  assert.equal(requests('studio.guidelines.dismiss').at(-1)?.proposalId, 'prop-2');
+  click('[data-ag-pm-close]');
+
+  // 4. Inspect read-only locks & reveal locks.json
+  click('[data-ag-pd-doc=".agents/locks.json"]');
+  await settle();
+  const locksBox = find('[data-ag-pd-locks="present"]');
+  assert.ok(locksBox);
+  assert.equal(locksBox.querySelectorAll('input, textarea, select').length, 0);
+  assert.match(locksBox.textContent || '', /只读展示/);
+  click('[data-ag-pd-reveal="/repo/.agents/locks.json"]');
+  await settle();
+  assert.equal(requests('host.file.reveal').at(-1)?.targetPath, '/repo/.agents/locks.json');
+  assert.equal(drawer.mock.callCount(), 0, 'generic Settings drawer must never open from Project Page');
 });
 
 test('W5 linked terminal cards share a room, persist revisions and support undo', async t => {

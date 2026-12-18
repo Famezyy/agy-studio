@@ -9,7 +9,7 @@ import {
   ATTR_AGY_MAGA_SETTINGS_DOCK, ATTR_AGY_MAGA_SETTINGS_OPEN, ATTR_AGY_MOTION, ATTR_AGY_PERF, ATTR_AG_I18N_IGNORE,
   ATTR_ARIA_CURRENT, ATTR_ARIA_EXPANDED, ATTR_ARIA_LABEL, ATTR_MS_HOST, ATTR_NO_DRAG, ATTR_OPEN, ATTR_TESTID,
   ATTR_TONE, ATTR_VISIBLE,
-  EVENT_GUIDELINES_UPDATED, SEL_AUTOMATIONS_BUTTON, SEL_AUX_PANE_SPLIT, SEL_BUTTON_TOGGLE_AUX_SIDEBAR,
+  SEL_AUTOMATIONS_BUTTON, SEL_AUX_PANE_SPLIT, SEL_BUTTON_TOGGLE_AUX_SIDEBAR,
   SEL_BUTTON_TOGGLE_OVERVIEW_PANEL, SEL_SETTINGS_SIDEBAR, SEL_SIDEBAR_NAVIGATION_ITEMS,
 } from '../core/dom.mjs';
 import { getActiveRouteCid, isZhUi, asText, hasWindow, isCallable, isFiniteNumber, isString, readText } from '../core/env.mjs';
@@ -22,7 +22,7 @@ import { createStudioSidebarEntry } from './settings/sidebar-entry.mjs';
 import {
   bindSettingsRootEvents, clearSensitiveSettingsDrafts, loadAppearancePresetsIfNeeded,
   loadCodexStatusIfNeeded, loadGitWorkflowStatusIfNeeded, loadRemoteControlStatusIfNeeded, loadStudioVersionInfoIfNeeded,
-  loadWorkingGuidelinesIfNeeded, stopUpdateStatusPolling,
+  stopUpdateStatusPolling,
 } from './settings/events.mjs';
 import { createFxPreviewController } from './settings/preview.mjs';
 import {
@@ -269,17 +269,14 @@ export function createStudioSettingsRuntime({
     try { dockRo = new ResizeObserver(onWinResize); dockRo.observe(target); dockRoTarget = target; } catch { stopDockResizeObserver(); }
   };
   const clrRaf = () => { if (resizeRaf && typeof cancelAnimationFrame === 'function') { cancelAnimationFrame(resizeRaf); resizeRaf = 0; } };
-  function openDrawer(initialView = null, opts = null) {
+  function openDrawer(initialView = null) {
     if (disposed) return;
     const resolvedInit = isString(initialView) && initialView ? resolveCanonicalView(initialView, 'l1') : 'l1';
     const targetView = resolvedInit && resolvedInit !== 'l1' ? resolvedInit : '';
-    const nextRepoOverride = readText(opts?.repoRoot);
-    state.guidelinesRepoOverride = targetView === 'rules' ? nextRepoOverride : '';
     if (drawerOpen) {
       if (targetView) {
         hosts.drawer.stack = [{ view: 'l1' }, { view: targetView }];
         hosts.drawer.navDir = 'forward';
-        if (targetView === 'rules') state._guidelinesLoadedKey = '';
         if (drawerEl) renderInto(drawerEl, 'drawer', false);
       }
       return;
@@ -301,7 +298,6 @@ export function createStudioSettingsRuntime({
     hosts.drawer.stack = targetView ? [{ view: 'l1' }, { view: targetView }] : [{ view: 'l1' }];
     hosts.drawer.navDir = '';
     state.reviewGuardrailsOpen = state.resetArmed = state.updateArmed = false;
-    state._guidelinesLoadedKey = '';
     disposeStalePageRoot(null);
     clearTransientCredentials();
     unmountHostRoot(elementById(PANEL_ID));
@@ -329,7 +325,6 @@ export function createStudioSettingsRuntime({
     restoreOverviewOnClose = false;
     restoreRouteCid = '';
     state.resetArmed = state.updateArmed = false;
-    state.guidelinesRepoOverride = '';
     clearTransientCredentials();
     restoreDrawerFocus(drawerEl, hosts.drawer.lastFocus, SIDEBAR_ENTRY_ID);
     hosts.drawer.lastFocus = null;
@@ -403,7 +398,6 @@ export function createStudioSettingsRuntime({
     const cur = currentView(mode);
     const onLoaded = () => renderActiveHost(true);
     const loaders = getViewRequiredLoaders(cur.view);
-    if (loaders.has('guidelines')) loadWorkingGuidelinesIfNeeded(state, cur.view, onLoaded);
     if (loaders.has('git')) loadGitWorkflowStatusIfNeeded(state, cur.view, onLoaded);
     if (loaders.has('remote')) loadRemoteControlStatusIfNeeded(state, cur.view === 'l1' ? 'l1' : 'remote', onLoaded);
     if (loaders.has('update')) loadStudioVersionInfoIfNeeded(state, 'l1', onLoaded);
@@ -506,14 +500,6 @@ export function createStudioSettingsRuntime({
     if (toggleHit) { closeDrawer({ restore: false }); }
   };
 
-  const onGuidelinesUpdated = () => {
-    if (disposed) return;
-    const mode = getActiveMode();
-    if (mode && currentView(mode)?.view === 'rules') {
-      state._guidelinesLoadedKey = '';
-      loadWorkingGuidelinesIfNeeded(state, 'rules', () => renderActiveHost(true), { force: true });
-    }
-  };
   const onWinResize = () => {
     if (disposed || !drawerOpen) return;
     if (typeof requestAnimationFrame !== 'function') {
@@ -530,7 +516,6 @@ export function createStudioSettingsRuntime({
     });
   };
   if (hasWindow() && isCallable(window.addEventListener)) {
-    bindEvent(window, EVENT_GUIDELINES_UPDATED, onGuidelinesUpdated);
     bindEvent(window, 'resize', onWinResize);
   }
   bindEvent(document, 'keydown', onDocKeyDown, true);
@@ -580,7 +565,6 @@ export function createStudioSettingsRuntime({
     clearTransientCredentials();
     stopUpdateStatusPolling(state);
     if (hasWindow() && isCallable(window.removeEventListener)) {
-      unbindEvent(window, EVENT_GUIDELINES_UPDATED, onGuidelinesUpdated);
       unbindEvent(window, 'resize', onWinResize);
     }
     unbindEvent(document, 'keydown', onDocKeyDown, true);

@@ -18,6 +18,7 @@ import { createProjectWorkspaceUi, fetchProjectWorkspaceStatus, machineLabel } f
 import { createConvProjectTopbar } from './conv-topbar.mjs';
 import { createWorktreeUiController } from './worktree-ui.mjs';
 import { createHandoffLaunchHelper } from './handoff-launch.mjs';
+import { createProjectDocModal } from './doc-editor-modal.mjs';
 
 const owned = { [ATTR_MAGA_OWN]: '1', [ATTR_AG_I18N_IGNORE]: '1' };
 const toastId = 'ag-projects-float-toast';
@@ -31,14 +32,15 @@ export function createProjectsModule(rt, modelApi = rt.modelApi) {
   } = createProjectNativeStore(ctx);
   const overlay = createOverlayLayout(rtState, pState);
   const worktreeUi = createWorktreeUiController(ctx);
+  const docModal = createProjectDocModal({ rtState, L, closeProjectsModal, showProjectsFloatingNotice });
   const workspace = createProjectWorkspaceUi(ctx, {
     openConversationFromProject, startNewChatInProject, openProjectActionMenu, formatProjectTimeAgo, formatShortHomePath,
     triggerNativeNewProject, closeProjectsView, showProjectsFloatingNotice, notifyViewChange,
     studioPrefs: () => rt.studioPrefs,
     onOpenDir: openProjectInstructionsModal,
-    onOpenGuidelines(project) {
+    onOpenGuidelines(project, target = null, onUpdated = null) {
       if (!project?.dirPath || isReadOnlyProject(project)) return;
-      rt.settings.openDrawer('working-guidelines', { repoRoot: project.dirPath });
+      docModal.open(project, target, onUpdated);
     },
     async onMutateChat(cid, patch) {
       const ok = await ctx.mutateRecentConversationAnnotation(cid, patch, ctx.findSidebarBindings());

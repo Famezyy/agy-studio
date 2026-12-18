@@ -63,7 +63,7 @@ test('AC6 breadcrumb switches online projects, forwards utilities and keeps a lo
     assert.equal(pill.dataset.agPdChatUsage, row.dataset.cid);
     assert.equal(pill.nextElementSibling.localName, 'time');
   }
-  assert.match(el.textContent, /项目总览.*Work.*本机.*打开目录.*工作规范.*Gemini/);
+  assert.match(el.textContent, /项目总览.*Work.*本机.*打开目录.*项目文档.*Gemini/);
   const send = find('.ag-pd-composer-wrap .ag-pd-send-btn');
   assert.equal(send.getAttribute('aria-label'), '发起对话');
   assert.ok(send.querySelector('svg path'));
@@ -147,18 +147,24 @@ test('Rules card shows a clean preview and every scoped document, opens guidelin
     ['studio.guidelines.get', { repoRoot: '/repo' }], ['project.context.read', { dirPath: '/main' }],
   ]);
   const card = find('.ag-pd-rules-card');
-  assert.match(card.textContent, /项目规范与记忆.*编辑.*AGENTS\.md64 行/);
+  assert.match(card.textContent, /项目文档与记忆.*编辑.*AGENTS\.md64 行/);
   assert.equal(find('.ag-pd-rules-preview').textContent, 'Google Antigravity Use tests. Keep <img> literal.');
   assert.equal(card.querySelector('img'), null);
   const groups = [...card.querySelectorAll('.ag-pd-doc-group[open]')];
   assert.deepEqual(groups.map(g => g.querySelector('summary').textContent), ['项目规则', '项目记忆']);
   assert.deepEqual([...card.querySelectorAll('.ag-pd-doc-group .ag-pd-doc-row')].map(row => row.textContent),
-    ['local-maintainer.md12 行Local workflow', 'ui-pure-dom.md42 行', 'dead-ends.md5 行', 'host-quirks.md7 行']);
-  assert.equal(find('.ag-pd-pending').textContent, '1 条待审自进化提案 · 去处理 →');
+    [
+      'local-maintainer.md12 行Local workflow',
+      'ui-pure-dom.md42 行',
+      'MEMORY.md记忆目录索引（点击编辑或启用新对话加载）',
+      'dead-ends.md5 行',
+      'host-quirks.md7 行',
+    ]);
+  assert.equal(find('.ag-pd-pending').textContent, '1 条待审规则建议 · 原地处理 →');
   find('.ag-pd-pending').click();
   for (const row of card.querySelectorAll('.ag-pd-doc-row')) row.click();
-  find('.ag-pd-rules-card button[aria-label="编辑规则与记忆"]').click();
-  assert.deepEqual(opened, Array(7).fill(local));
+  find('.ag-pd-rules-card button[aria-label="编辑项目文档"]').click();
+  assert.deepEqual(opened, Array(8).fill(local));
   groups[0].open = false;
   now += 14999;
   render(project);
@@ -186,7 +192,8 @@ test('Rules card ignores late responses across re-entry and skips remote or miss
   await settle();
   assert.deepEqual(calls, Array(2).fill(['studio.guidelines.get', { repoRoot: '/repo' }]));
   assert.equal(find('.ag-pd-rules-preview').textContent, '尚未配置，点击创建');
-  assert.equal(find('.ag-pd-doc-group, .ag-pd-pending, .ag-pd-doc-count'), null);
+  assert.equal(find('.ag-pd-pending, .ag-pd-doc-count'), null);
+  assert.deepEqual([...find('.ag-pd-rules-card').querySelectorAll('.ag-pd-doc-group summary')].map(s => s.textContent), ['项目记忆']);
 });
 
 test('Room preserves header and row nodes across ticks and invalidates only changed content', t => {

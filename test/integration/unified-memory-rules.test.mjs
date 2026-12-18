@@ -7,6 +7,7 @@ import { evaluateHookEvent, evaluateLocksPreToolUse, evaluateHookEvent as evalua
 import { evaluatePostCompactionReanchor, seedInheritedAnchorsIfNeeded } from '../../studio/plugin/maga-anchors/hooks/lib/reanchor.mjs';
 import { MCP_TOOLS, dispatchJsonRpcMessage, handleToolCall } from '../../studio/plugin/maga-anchors/mcp/anchors-mcp-server.mjs';
 import { createMilestoneHandoff, getAnchorsStatus, handleAnchorsRpc, handleWorkingGuidelinesRpc, syncAnchorsPlugin } from '../../core/daemon/services/memory-rules-service.mjs';
+import { handleProjectDocRpc } from '../../core/daemon/services/project-doc-service.mjs';
 import { assembleHandoffPrompt, HANDOFF_PROMPT_MAX_CHARS, scanHandoffTranscript } from '../../core/daemon/services/handoff-assembler.mjs';
 import {
   cleanCheckpointForHandoff, extractTurnMilestoneEntries, formatMilestoneLedger,
@@ -686,6 +687,75 @@ test('Why-Pin guard in a linked worktree evaluates branch-effective rules withou
     try { runGit('worktree', 'remove', '--force', wtDir); } catch {}
     env.cleanup();
   }
+});
+
+function projectFixture(t) {
+  const env = makeTempEnv();
+  t.after(env.cleanup);
+  const { repoRoot, stateDir } = env;
+  const pre = (conversationId, invocationNum, extra = {}) =>
+    evaluateHookEvent({ hookEventName: 'PreInvocation', cwd: repoRoot, conversationId, invocationNum, ...extra }, env);
+  const journal = join(stateDir, 'memory-journal.jsonl'), hits = join(stateDir, 'memory-inject.jsonl');
+  const writeRows = (file, rows) => fs.writeFileSync(file, rows.map(r => JSON.stringify({ repoRoot, ...r })).join('\n') + '\n');
+  return { env, pre, journal, hits, writeRows, repoRoot };
+}
+
+test('Project AC4: duplicate writes across sessions leave the journal, index and card untouched and keep MEMORY.md concise', t => {
+  const { env, journal, repoRoot } = projectFixture(t);
+  const save = (conversationId, text) => evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId, cwd: repoRoot,
+    toolCall: { name: 'memory_note', args: { topic: 'tips', text } }, toolResult: { ok: true } }, env);
+  save('writer1', 'Check logs');
+  const indexContent = fs.readFileSync(join(repoRoot, '.agents', 'memory', 'MEMORY.md'), 'utf8');
+  match(indexContent, /- \[tips\]\(tips\.md\) — Check logs/);
+  const snapshot = () => [journal, ...['tips', 'MEMORY'].map(name => join(repoRoot, '.agents', 'memory', name + '.md'))]
+    .map(file => fs.readFileSync(file, 'utf8'));
+  const before = snapshot();
+  save('writer2', ' CHECK\n  logs ');
+  deepEqual(snapshot(), before);
+  equal(fs.existsSync(join(env.pluginDataDir, 'writer2.json')), false);
+});
+
+test('Project docs RPC: read/save allowlists .agents/{rules,memory}, enforces baseHash concurrency, rejects AGENTS.md/symlinks/>64KB, and mounts pure-MD memory index', async t => {
+  const { env, repoRoot } = projectFixture(t);
+  // 1. Disallow AGENTS.md (single-owned by project.context) & path traversal
+  equal((await handleProjectDocRpc('project.doc.read', { repoRoot, relPath: 'AGENTS.md' }, env)).error, 'use_project_context_rpc');
+  equal((await handleProjectDocRpc('project.doc.read', { repoRoot, relPath: '../escape.md' }, env)).error, 'invalid_doc_path');
+  equal((await handleProjectDocRpc('project.doc.read', { repoRoot, relPath: 'src/index.mjs' }, env)).error, 'disallowed_doc_path');
+
+  // 2. Round-trip read/save on .agents/memory/notes.md with optimistic baseHash + snapshot
+  const emptyRead = await handleProjectDocRpc('project.doc.read', { repoRoot, relPath: '.agents/memory/notes.md' }, env);
+  expectFields(emptyRead, { ok: true, exists: false, content: '' });
+  ok(emptyRead.hash);
+  equal((await handleProjectDocRpc('project.doc.save', { repoRoot, relPath: '.agents/memory/notes.md', content: 'hi', baseHash: 'wrong' }, env)).error, 'conflict_stale_hash');
+  equal((await handleProjectDocRpc('project.doc.save', { repoRoot, relPath: '.agents/memory/notes.md', content: 'x'.repeat(65 * 1024), baseHash: emptyRead.hash }, env)).error, 'doc_too_large');
+  const saved1 = await handleProjectDocRpc('project.doc.save', { repoRoot, relPath: '.agents/memory/notes.md', content: '# Notes\r\n- item 1\r\n', baseHash: emptyRead.hash }, env);
+  expectFields(saved1, { ok: true, exists: true });
+  equal(fs.readFileSync(join(repoRoot, '.agents', 'memory', 'notes.md'), 'utf8'), '# Notes\n- item 1\n');
+  // Stale baseHash after save must fail
+  equal((await handleProjectDocRpc('project.doc.save', { repoRoot, relPath: '.agents/memory/notes.md', content: 'overwrite', baseHash: emptyRead.hash }, env)).error, 'conflict_stale_hash');
+  const snaps = fs.readdirSync(join(env.stateDir, 'rule-snapshots')).filter(f => f.startsWith('doc-memory-notes-'));
+  ok(snaps.length >= 1, 'must store snapshot before write');
+
+  // 3. Reject symlink targets
+  if (process.platform !== 'win32') {
+    const ext = join(env.root, 'outside.md');
+    fs.writeFileSync(ext, 'secret');
+    fs.symlinkSync(ext, join(repoRoot, '.agents', 'memory', 'sym.md'));
+    equal((await handleProjectDocRpc('project.doc.read', { repoRoot, relPath: '.agents/memory/sym.md' }, env)).error, 'symlink_target_forbidden');
+  }
+
+  // 4. Explicit M2 pure-MD mountMemoryIndex creates untracked rule + excludes in commonDir/info/exclude
+  const beforeGl = await handleWorkingGuidelinesRpc('studio.guidelines.get', { repoRoot }, env);
+  equal(beforeGl.memoryIndexMounted, false);
+  const mounted = await handleProjectDocRpc('project.doc.mountMemoryIndex', { repoRoot }, env);
+  expectFields(mounted, { ok: true, mounted: true, memoryIndexMounted: true, relPath: '.agents/rules/local-memory-index.md', excludedInGit: true });
+  match(fs.readFileSync(join(repoRoot, '.agents', 'rules', 'local-memory-index.md'), 'utf8'), /@\[Project Memory\]\(\.\.\/memory\/MEMORY\.md\)/);
+  match(fs.readFileSync(join(repoRoot, '.git', 'info', 'exclude'), 'utf8'), /\.agents\/rules\/local-memory-index\.md/);
+  const afterGl = await handleWorkingGuidelinesRpc('studio.guidelines.get', { repoRoot }, env);
+  equal(afterGl.memoryIndexMounted, true);
+  equal(afterGl.memoryIndexRuleRel, '.agents/rules/local-memory-index.md');
+  // Idempotent on second call
+  expectFields(await handleProjectDocRpc('project.doc.mountMemoryIndex', { repoRoot }, env), { ok: true, alreadyMounted: true, memoryIndexMounted: true });
 });
 
 test('quiet PreInvocation neither creates nor rewrites state between checkpoint advances', t => {

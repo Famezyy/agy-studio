@@ -53,37 +53,39 @@ export function createProjectRoomView({
   }
 
   function rulesCard(dirPath) {
-    const open = () => {
-      if (dirPath && current?.rules?.el === el) onOpenGuidelines?.(current.local);
+    const openDoc = (target) => {
+      if (dirPath && current?.rules?.el === el) onOpenGuidelines?.(current.local, target, () => refresh(true));
     };
     const docs = h('div', { className: 'ag-pd-docs' },
       dirPath ? L('读取中…', 'Loading…') : L('此项目没有本地目录', 'No local folder for this project'));
     const el = h('section', { className: 'ag-pd-rules-card' },
-      h('div', { className: 'ag-pd-rules-head' }, L('项目规范与记忆', 'Project rules and memory'),
-        button(L('编辑', 'Edit'), open, { disabled: !dirPath, 'aria-label': L('编辑规则与记忆', 'Edit rules and memory') })),
+      h('div', { className: 'ag-pd-rules-head' }, L('项目文档与记忆', 'Project docs & memory'),
+        button(L('编辑', 'Edit'), () => openDoc({ kind: 'agents', name: 'AGENTS.md' }), { disabled: !dirPath, 'aria-label': L('编辑项目文档', 'Edit project docs') })),
       docs);
 
-    function docRow({ name, relPath, lineCount, description }, preview) {
+    function docRow({ name, relPath, lineCount, description }, target, preview) {
       return button([
         h('span', { className: 'ag-pd-doc-name ag-proj-truncate' }, name),
         Number.isFinite(lineCount) && h('span', { className: 'ag-pd-doc-count' },
           lineCount + L(' 行', lineCount === 1 ? ' line' : ' lines')),
         preview && h('span', { className: 'ag-pd-rules-preview' }, preview),
         description && h('span', { className: 'ag-pd-doc-description ag-proj-truncate' }, description),
-      ], open, { className: 'ag-pd-doc-row', title: [relPath, description].filter(Boolean).join('\n') });
+      ], () => openDoc(target), { className: 'ag-pd-doc-row', 'data-ag-pd-doc': relPath || name, title: [relPath, description].filter(Boolean).join('\n') });
     }
 
     const ruleGroup = h('details', { className: 'ag-pd-doc-group', open: true });
     const memoryGroup = h('details', { className: 'ag-pd-doc-group', open: true });
-    function group(section, label, files) {
-      if (!files.length) return null;
-      return setChildren(section, h('summary', null, label), files.map(file => docRow(file)));
+    function group(section, label, files, extraNodes = []) {
+      if (!files.length && !extraNodes.length) return null;
+      return setChildren(section, h('summary', null, label), ...extraNodes, files.map((file) => docRow(file, {
+        kind: 'doc', relPath: file.relPath, name: file.name,
+      })));
     }
 
     // The room key includes dirPath. Leaving drops both the cached card and its pending request.
     let refreshAt = 0;
-    async function refresh() {
-      if (!dirPath || Date.now() < refreshAt) return;
+    async function refresh(force = false) {
+      if (!dirPath || (!force && Date.now() < refreshAt)) return;
       refreshAt = Infinity;
       const data = await desktopRpc.studio.guidelines.get({ repoRoot: dirPath });
       if (current?.rules?.el !== el) return;
@@ -102,20 +104,43 @@ export function createProjectRoomView({
       }
       const preview = !root.exists
         ? L('尚未配置，点击创建', 'Not configured. Click to create.')
-        : instructionsPreview(content || '') || L('点击查看项目规范与记忆', 'View project rules and memory');
+        : instructionsPreview(content || '') || L('点击编辑 AGENTS.md', 'Edit AGENTS.md');
       const topics = data.memory?.topics || [];
       const notes = data.memory?.recentNotes ?? data.recentNotes ?? data.memoryNotes ?? [];
-      const memory = topics.length ? topics : notes.map(note => ({
-        name: note.relPath?.split('/').pop() || note.topic || L('记忆', 'Memory'),
-        relPath: note.relPath, description: note.text,
-      }));
+      const memoryItems = [
+        {
+          name: 'MEMORY.md',
+          relPath: '.agents/memory/MEMORY.md',
+          description: data.memoryIndexMounted
+            ? L('✓ 新对话已加载目录（点击编辑索引）', '✓ Index mounted for new chats (click to edit)')
+            : L('记忆目录索引（点击编辑或启用新对话加载）', 'Memory index (click to edit or mount for new chats)'),
+        },
+        ...(topics.length ? topics : notes.map((note) => ({
+          name: note.relPath?.split('/').pop() || note.topic || L('记忆', 'Memory'),
+          relPath: note.relPath, description: note.text,
+        }))),
+      ];
+      const mountChip = !data.memoryIndexMounted && (topics.length > 0 || data.memory?.indexExists)
+        ? button(L('新对话未加载记忆 · 一键启用', 'Not loaded in new chats · Enable'), async () => {
+            const res = await desktopRpc.project.doc.mountMemoryIndex({ repoRoot: dirPath }).catch(() => null);
+            if (res?.ok) refresh(true);
+          }, { className: 'ag-pd-mem-mount-btn', 'data-ag-pd-mount-inline': '1' })
+        : null;
       const pending = data.pendingProposals?.length;
+      const locks = data.deterministicLocks;
+      const locksTotal = locks?.present
+        ? (Number(locks.lockedFilesCount) || 0) + (Number(locks.paramLocksCount) || 0) + (Number(locks.bannedPatternsCount) || 0)
+        : 0;
       setChildren(docs,
-        pending > 0 && button(pending + L(' 条待审自进化提案 · 去处理 →',
-          pending === 1 ? ' pending proposal · Review →' : ' pending proposals · Review →'), open, { className: 'ag-pd-pending' }),
-        docRow({ name: 'AGENTS.md', relPath: 'AGENTS.md', lineCount: root.exists ? root.lineCount : null }, preview),
+        pending > 0 && button(pending + L(' 条待审规则建议 · 原地处理 →',
+          pending === 1 ? ' pending proposal · Review →' : ' pending proposals · Review →'), () => openDoc({ kind: 'proposals' }), { className: 'ag-pd-pending', 'data-ag-pd-pending': String(pending) }),
+        docRow({ name: 'AGENTS.md', relPath: 'AGENTS.md', lineCount: root.exists ? root.lineCount : null }, { kind: 'agents', name: 'AGENTS.md' }, preview),
         group(ruleGroup, L('项目规则', 'Project rules'), data.onDemandRules ?? data.rules ?? []),
-        group(memoryGroup, L('项目记忆', 'Project memory'), memory));
+        group(memoryGroup, L('项目记忆', 'Project memory'), memoryItems, mountChip ? [mountChip] : []),
+        locks?.present && docRow(
+          { name: L('确定性锁', 'Deterministic locks'), relPath: '.agents/locks.json', description: L(`只读查看 ${locksTotal} 项保护`, `Read-only (${locksTotal} guards)`) },
+          { kind: 'locks', name: L('确定性锁', 'Deterministic locks') }
+        ));
     }
     return { el, refresh };
   }
@@ -185,7 +210,7 @@ export function createProjectRoomView({
       local && h('span', { id: 'agy-pd-hero-usage', className: 'ag-pd-chip', hidden: true }),
       local && h('div', { className: 'ag-pd-tools' },
         button(L('打开目录', 'Open folder'), () => onOpenDir?.(current.local), { disabled: !local.dirPath }),
-        button(L('工作规范', 'Working guidelines'), () => onOpenGuidelines?.(current.local), { disabled: !local.dirPath }),
+        button(L('项目文档', 'Project docs'), () => onOpenGuidelines?.(current.local, { kind: 'agents', name: 'AGENTS.md' }, () => current?.rules?.refresh?.(true)), { disabled: !local.dirPath }),
         button('⋯', event => onOpenProjectMenu?.(current.local, event.currentTarget), {
           'aria-label': L('项目操作', 'Project actions'),
         })));

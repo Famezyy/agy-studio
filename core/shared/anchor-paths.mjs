@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { getSafeCid, sha1Short as hashShort } from './cid.mjs';
-import { readJsonSafe, renameWithWinRetry, writeAtomicUtf8, writeJsonAtomic } from './fs-atomic.mjs';
+import { readJsonl, readJsonSafe, renameWithWinRetry, writeAtomicUtf8, writeJsonAtomic } from './fs-atomic.mjs';
 import { resolveExistingPrefixRealpath, isInsideDir as isInsideDirPath, CASE_INSENSITIVE_FS, findGitRootsNoSpawn } from './git-paths.mjs';
 import { findMatchingProjectEntry, resolveProjectGates } from './repo-profile.mjs';
 import { redactSensitiveText } from './redact.mjs';
@@ -55,6 +55,21 @@ export function selectPrioritizedAnchors(anchors, { maxItems = 12, maxChars = 22
 
 export function sha1Short(text) {
   return hashShort(text || '', 16);
+}
+
+export const normalizeMemoryTextKey = text => hashShort(String(text || '').replace(/\s+/g, ' ').trim().toLowerCase());
+
+function memoryRepoKey(root) {
+  if (typeof root !== 'string' || !root) return '';
+  const resolved = path.resolve(root);
+  return CASE_INSENSITIVE_FS ? resolved.toLowerCase() : resolved;
+}
+
+export function isDuplicateProjectMemory(paths, mainRoot, topic, text) {
+  const root = memoryRepoKey(mainRoot), name = topic.toLowerCase(), key = normalizeMemoryTextKey(text);
+  return Boolean(root) && readJsonl(path.join(paths.stateDir, 'memory-journal.jsonl')).some(rec =>
+    !rec.undone && rec.status !== 'undone' && String(rec.topic || '').toLowerCase() === name &&
+    memoryRepoKey(rec.repoRoot || rec.mainRoot) === root && normalizeMemoryTextKey(rec.text) === key);
 }
 
 export function resolveAnchorPaths(opts = {}) {

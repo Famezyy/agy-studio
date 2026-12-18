@@ -117,7 +117,7 @@ test('Flattened 7-category rail/drawer navigation, legacy route aliases, and zer
     const expectedAliases = {
       workspace: 'chat', stream: 'chat', 'stream-auto-compact': 'automation', 'models-opus-gate': 'automation',
       'models-theme': 'models', 'models-tiers': 'models-catalog', 'models-hidden': 'models-catalog',
-      'working-guidelines': 'rules', 'workspace-git-workflow': 'rules-git-repos', 'appearance-studio': 'appearance-wallpaper',
+      'workspace-git-workflow': 'rules-git-repos', 'appearance-studio': 'appearance-wallpaper',
     };
     assert.deepEqual(LEGACY_VIEW_ALIASES, expectedAliases);
     for (const [legacy, canonical] of Object.entries(expectedAliases)) {
@@ -138,7 +138,7 @@ test('Flattened 7-category rail/drawer navigation, legacy route aliases, and zer
       ['chat', 'Chat & Interface', '[data-ms-key="hideThinkingProse"]'],
       ['models', 'Models & Tools', '[data-ms-key="modelEffortPicker"]'],
       ['automation', 'Workflow & Automation', '[data-ms-action="toggle-review-guardrails"]'],
-      ['rules', 'Rules & Safety', '[data-ms-seg-key="commandGuardMode"]'],
+      ['rules', 'Safety & Behavior', '[data-ms-seg-key="commandGuardMode"]'],
       ['appearance', 'Appearance & Language', '[data-ms-seg-key="appearanceAccent"]'],
       ['remote', 'Remote Control', '[data-ms-remote-toggle="enabled"]'],
       ['system', 'General & Updates', '[data-ms-action="export"]'],
@@ -157,7 +157,7 @@ test('Flattened 7-category rail/drawer navigation, legacy route aliases, and zer
     assert.ok(find('[data-ms-action="back"]'));
     assert.equal(find('[data-ms-rail-cat="models"]')?.classList.contains('is-active'), true);
     find('[data-ms-rail-cat="rules"]').click(); await flush();
-    assert.equal(find('.agy-ms-title')?.textContent, 'Rules & Safety');
+    assert.equal(find('.agy-ms-title')?.textContent, 'Safety & Behavior');
     assert.equal(find('[data-ms-action="back"]'), null, 'rail click from L3 resets stack cleanly');
 
     // Drawer stack mode: l1 -> category -> L3 -> Back + legacy runtime routing
@@ -473,161 +473,61 @@ test('Automation collapsible guardrails, 2-trigger Auto-Compact, Models preview/
   } finally { rt.dispose(); studioPrefs.dispose(); }
 });
 
-test('Rules & Safety view (renderL2Rules) renders EN/ZH 3-layer rule & memory tree, proposals, switches, command guard, Git overrides & read-only locks', () => {
+test('Safety & Behavior view (renderL2Rules) renders clean global switches & Git defaults without per-project docs', () => {
   const dom = new JSDOM('<!doctype html><html><body></body></html>'); const doc = dom.window.document;
-  const sampleData = {
-    ok: true, repoRoot: '/tmp/demo-repo', projectName: 'demo-repo', rootAgents: { layer: 1, kind: 'root_agents', label: 'AGENTS.md', path: '/tmp/demo-repo/AGENTS.md', exists: true, lineCount: 42 },
-    onDemandRules: [{
-      layer: 2, kind: 'on_demand_rule', relPath: '.agents/rules/reporting.md', path: '/tmp/demo-repo/.agents/rules/reporting.md', exists: true, trigger: 'model_decision',
-      description: 'Outcome-first completion reporting'
-    }],
-    memory: {
-      layer: 3, kind: 'memory', indexPath: '/tmp/demo-repo/.agents/memory/MEMORY.md', exists: true, topicCount: 1,
-      recentNotes: [{ noteId: 'note-1', cid: 'conv-1', topic: 'quirks', relPath: '.agents/memory/quirks.md', path: '/tmp/demo-repo/.agents/memory/quirks.md', text: 'Trigger glob requires edit event' }]
-    },
-    recentNotes: [{ noteId: 'note-1', cid: 'conv-1', topic: 'quirks', relPath: '.agents/memory/quirks.md', path: '/tmp/demo-repo/.agents/memory/quirks.md', text: 'Trigger glob requires edit event' }],
-    pendingProposals: [{ proposalId: 'prop-1', cid: 'conv-1', target: '.agents/rules/testing.md', why: 'Keep unit tier pure in-memory', diff: '+ - Avoid child processes in test/unit/.' }],
-    gitProtection: { repoRoot: '/tmp/demo-repo', effectiveMode: 'protect-main', overrideMode: 'protect-main', remoteKill: 'guarded', localGuardrailActive: false },
-    deterministicLocks: {
-      present: true, locksFile: '/tmp/demo-repo/.agents/locks.json', lockedFilesCount: 2, paramLocksCount: 1, bannedPatternsCount: 3,
-      items: [{ kind: 'file', label: 'config/prod.json', quote: 'Do not edit directly' }, { kind: 'param', label: 'lr=1e-4' }, { kind: 'banned', label: 'rm -rf /' }]
-    }
-  };
   try {
     const enHost = doc.createElement('div');
-    enHost.appendChild(renderL2Rules({ ...DEFAULT_STUDIO_PREFS, conversationMemoryEnabled: true, fastIoRulesEnabled: true }, { state: { guidelinesData: sampleData }, L: (_zh, en) => en, doc }));
-    assert.ok(enHost.querySelector('[data-ms-gl-view="1"]')); assert.equal(enHost.querySelector('[data-ms-gl-project-chip="1"]')?.textContent, 'demo-repo');
-    assert.ok(enHost.querySelector('[data-ms-gl-proposal="prop-1"]'), 'pending rule proposal card renders');
-    assert.match(enHost.querySelector('.agy-ms-gl-sugg-text')?.textContent || '', /Avoid child processes/);
-    assert.ok(enHost.querySelector('[data-ms-action="gl-apply-proposal"]')); assert.ok(enHost.querySelector('[data-ms-action="gl-dismiss-proposal"]'));
+    enHost.appendChild(renderL2Rules({ ...DEFAULT_STUDIO_PREFS, conversationMemoryEnabled: true, fastIoRulesEnabled: true }, { state: {}, L: (_zh, en) => en, doc }));
     assert.equal(enHost.querySelector('[data-ms-key="conversationMemoryEnabled"]')?.getAttribute('aria-checked'), 'true');
     assert.equal(enHost.querySelector('[data-ms-key="fastIoRulesEnabled"]')?.getAttribute('aria-checked'), 'true');
     assert.ok(enHost.querySelector('[data-ms-seg-key="commandGuardMode"][data-ms-seg-val="catastrophic"]'));
     assert.ok(enHost.querySelector('[data-ms-seg-key="defaultMode"][data-ms-seg-val="observe"]'));
     assert.ok(enHost.querySelector('[data-ms-kind="wf-global"][data-ms-key="blockForcePushProtected"]'));
     assert.ok(enHost.querySelector('[data-ms-kind="wf-global"][data-ms-key="blockPushTags"]'));
-    assert.match(enHost.textContent || '', /Layer 1 · Root AGENTS\.md/); assert.match(enHost.textContent || '', /Layer 2 · On-demand rules/);
-    assert.match(enHost.textContent || '', /Layer 3 · Project memory/); assert.ok(enHost.querySelector('[data-ms-action="gl-undo-note"][data-ms-gl-note-id="note-1"]'));
+    assert.ok(enHost.querySelector('[data-ms-nav="rules-git-repos"]'));
+    // Project-specific docs, proposals, memory lists & locks belong to the Project Page, never generic Settings.
+    assert.equal(enHost.querySelector('[data-ms-gl-proposal]'), null);
+    assert.equal(enHost.querySelector('[data-ms-gl-locks]'), null);
+    assert.equal(enHost.querySelector('[data-ms-gl-git-block]'), null);
+
     const zhHost = doc.createElement('div');
-    zhHost.appendChild(renderL2Rules({ ...DEFAULT_STUDIO_PREFS, conversationMemoryEnabled: false, fastIoRulesEnabled: false }, { state: { guidelinesData: sampleData }, L: zh => zh, doc }));
-    assert.match(zhHost.textContent || '', /工作规范/); assert.match(zhHost.textContent || '', /对话记忆/); assert.match(zhHost.textContent || '', /通用行为准则/);
-    assert.match(zhHost.textContent || '', /命令与 Git 安全/); assert.equal(zhHost.querySelector('[data-ms-key="fastIoRulesEnabled"]')?.getAttribute('aria-checked'), 'false');
-    assert.ok(zhHost.querySelector('[data-ms-gl-reveal="/tmp/demo-repo/AGENTS.md"]')); assert.ok(zhHost.querySelector('[data-ms-gl-git-block="1"]'));
-    assert.equal(zhHost.querySelector('[data-ms-wf-proj-mode="protect-main"]')?.getAttribute('aria-checked'), 'true');
-    assert.equal(zhHost.querySelector('[data-ms-wf-proj-remote-kill="guarded"]')?.getAttribute('aria-checked'), 'true');
-    const dedicatedHost = doc.createElement('div');
-    dedicatedHost.appendChild(renderL2Rules(DEFAULT_STUDIO_PREFS, {
-      state: {
-        guidelinesData: { ...sampleData, gitProtection: { repoRoot: '/tmp/demo-repo', effectiveMode: 'protect-main', overrideMode: 'protect-main', remoteKill: 'guarded', localGuardrailActive: false } },
-        gitWorkflowStatus: { guardActive: true, policy: { defaultMode: 'observe', projects: {} }, projectsSummary: [{ name: 'demo-repo', dirPath: '/tmp/demo-repo', mode: 'protect-main', gates: { remoteKill: 'dedicated' } }] },
-      },
-      L: (_zh, en) => en, doc,
-    }));
-    assert.equal(dedicatedHost.querySelector('[data-ms-wf-proj-remote-kill="dedicated"]')?.getAttribute('aria-checked'), 'true');
+    zhHost.appendChild(renderL2Rules({ ...DEFAULT_STUDIO_PREFS, conversationMemoryEnabled: false, fastIoRulesEnabled: false }, { state: {}, L: zh => zh, doc }));
+    assert.match(zhHost.textContent || '', /通用行为与记忆/);
+    assert.match(zhHost.textContent || '', /对话记忆/);
+    assert.match(zhHost.textContent || '', /通用行为准则/);
+    assert.match(zhHost.textContent || '', /命令与 Git 安全/);
+    assert.equal(zhHost.querySelector('[data-ms-key="fastIoRulesEnabled"]')?.getAttribute('aria-checked'), 'false');
+
     const dedicatedL3Host = doc.createElement('div');
     dedicatedL3Host.appendChild(renderL3GitWorkflow({
       gitWorkflowStatus: { guardActive: true, policy: { defaultMode: 'observe', projects: {} }, projectsSummary: [{ name: 'demo-repo', dirPath: '/tmp/demo-repo', mode: 'protect-main', gates: { remoteKill: 'dedicated' } }] },
     }, { L: (_zh, en) => en, doc }));
     assert.equal(dedicatedL3Host.querySelector('[data-ms-wf-proj-remote-kill="dedicated"]')?.getAttribute('aria-checked'), 'true');
-    assert.ok(zhHost.querySelector('[data-ms-nav="rules-git-repos"]')); const locksBox = zhHost.querySelector('[data-ms-gl-locks="present"]');
-    assert.ok(locksBox, 'Deterministic locks renders read-only box when present');
-    assert.equal(locksBox.querySelectorAll('input, textarea, select').length, 0, 'Deterministic locks must stay strictly read-only');
-    assert.match(locksBox.textContent || '', /只读展示/); assert.ok(locksBox.querySelector('[data-ms-gl-reveal="/tmp/demo-repo/.agents/locks.json"]'));
-    const quietHost = doc.createElement('div');
-    quietHost.appendChild(renderL2Rules(DEFAULT_STUDIO_PREFS, { state: { guidelinesData: { ...sampleData, pendingProposals: [], deterministicLocks: { present: false } } }, L: (_zh, en) => en, doc }));
-    assert.equal(quietHost.querySelector('[data-ms-gl-proposal]'), null); assert.equal(quietHost.querySelector('[data-ms-gl-locks="present"]'), null);
-    assert.match(quietHost.textContent || '', /No \.agents\/locks\.json configured/);
   } finally { dom.window.close(); }
 });
 
-test('Working guidelines runtime: openDrawer(working-guidelines), apply/dismiss proposal, undo memory note, primary switches & file reveal', async t => {
+test('Safety & Behavior drawer runtime toggles global memory & conduct switches without loading per-project guidelines', async t => {
   const rpcCalls = [];
-  let pendingProposals = [
-    { proposalId: 'prop-p1', cid: 'conv-settings-1', repoRoot: '/tmp/demo-repo', target: '.agents/rules/testing.md', why: 'Run targeted tests before full suite', diff: '+ - Run targeted tests first.' },
-    { proposalId: 'prop-p2', cid: 'conv-settings-1', repoRoot: '/tmp/demo-repo', target: 'AGENTS.md', why: 'Prefer concise plain-language summaries', diff: '+ - Keep summaries concise.' }
-  ];
-  let recentNotes = [{ noteId: 'note-1', cid: 'conv-settings-1', topic: 'build', relPath: '.agents/memory/build.md', path: '/tmp/demo-repo/.agents/memory/build.md', text: 'Rebuild hooks after core/shared changes.' }];
   const env = withDom(t, panelHtml, {
     rpc: async (action, payload) => {
       rpcCalls.push({ action, payload });
-      if (action === 'studio.guidelines.get') {
-        return {
-          ok: true, repoRoot: '/tmp/demo-repo', projectName: 'demo-repo', rootAgents: { layer: 1, kind: 'root_agents', label: 'AGENTS.md', path: '/tmp/demo-repo/AGENTS.md', exists: true, lineCount: 18 },
-          onDemandRules: [], memory: { layer: 3, kind: 'memory', indexPath: '/tmp/demo-repo/.agents/memory/MEMORY.md', exists: true, topicCount: recentNotes.length, recentNotes: [...recentNotes] },
-          recentNotes: [...recentNotes], pendingProposals: [...pendingProposals], gitProtection: { repoRoot: '/tmp/demo-repo', effectiveMode: 'observe', overrideMode: 'observe', remoteKill: 'guarded' },
-          deterministicLocks: { present: true, locksFile: '/tmp/demo-repo/.agents/locks.json', lockedFilesCount: 1, paramLocksCount: 0, bannedPatternsCount: 0, items: [{ kind: 'file', label: 'README.md' }] }
-        };
-      }
-      if (action === 'studio.guidelines.save') {
-        pendingProposals = pendingProposals.filter(p => p.proposalId !== payload?.proposalId);
-        return { ok: true, proposalId: payload?.proposalId, status: 'applied' };
-      }
-      if (action === 'studio.guidelines.dismiss') {
-        pendingProposals = pendingProposals.filter(p => p.proposalId !== payload?.proposalId);
-        return { ok: true, proposalId: payload?.proposalId, status: 'dismissed' };
-      }
-      if (action === 'studio.guidelines.undo') { recentNotes = recentNotes.filter(n => n.noteId !== payload?.noteId); return { ok: true, kind: 'memory_note', noteId: payload?.noteId, undone: true }; }
-      if (action === 'studio.fastIo.sync') { return { ok: true, installed: payload?.enabled !== false && payload?.remove !== true }; }
+      if (action === 'studio.fastIo.sync') return { ok: true, installed: payload?.enabled !== false && payload?.remove !== true };
       return { ok: true };
     }
   });
   const { doc } = env; const { studioPrefs, rt } = settingsRuntime();
   try {
     rt.openDrawer('rules'); await flush(10); const drawer = doc.getElementById('agy-maga-settings-drawer');
-    assert.equal(drawer.querySelector('.agy-ms-title')?.textContent, 'Rules & Safety');
-    assert.equal(drawer.querySelector('.agy-ms-crumb')?.textContent, 'AGY Studio Settings'); assert.ok(drawer.querySelector('[data-ms-gl-proposal="prop-p1"]'));
-    drawer.querySelector('[data-ms-action="gl-apply-proposal"][data-ms-gl-proposal-id="prop-p1"]').click(); await flush(10);
-    assert.ok(rpcCalls.some(c => c.action === 'studio.guidelines.save' && c.payload?.proposalId === 'prop-p1'));
-    assert.equal(drawer.querySelector('[data-ms-gl-proposal="prop-p1"]'), null);
-    drawer.querySelector('[data-ms-action="gl-dismiss-proposal"][data-ms-gl-proposal-id="prop-p2"]').click(); await flush(10);
-    assert.ok(rpcCalls.some(c => c.action === 'studio.guidelines.dismiss' && c.payload?.proposalId === 'prop-p2'));
-    assert.equal(drawer.querySelector('[data-ms-gl-proposal="prop-p2"]'), null);
-    drawer.querySelector('[data-ms-action="gl-undo-note"][data-ms-gl-note-id="note-1"]').click(); await flush(10);
-    assert.ok(rpcCalls.some(c => c.action === 'studio.guidelines.undo' && c.payload?.noteId === 'note-1'));
-    assert.equal(drawer.querySelector('[data-ms-gl-note-id="note-1"]'), null);
+    assert.equal(drawer.querySelector('.agy-ms-title')?.textContent, 'Safety & Behavior');
+    assert.equal(drawer.querySelector('.agy-ms-crumb')?.textContent, 'AGY Studio Settings');
+    assert.equal(rpcCalls.some(c => c.action === 'studio.guidelines.get'), false, 'generic Settings must not fetch per-project guidelines');
     drawer.querySelector('[data-ms-kind="studio"][data-ms-key="conversationMemoryEnabled"]').click(); await flush();
-    assert.equal(studioPrefs.get().conversationMemoryEnabled, false); drawer.querySelector('[data-ms-kind="studio"][data-ms-key="conversationMemoryEnabled"]').click();
-    await flush(); assert.equal(studioPrefs.get().conversationMemoryEnabled, true); assert.ok(rpcCalls.some(c => c.action === 'anchors.plugin.sync'));
-    drawer.querySelector('[data-ms-gl-reveal="/tmp/demo-repo/.agents/locks.json"]').click(); await flush();
-    assert.ok(rpcCalls.some(c => c.action === 'host.file.reveal' && c.payload?.targetPath === '/tmp/demo-repo/.agents/locks.json')); rt.pushView('models'); await flush();
-    assert.equal(drawer.querySelector('.agy-ms-title')?.textContent, 'Models & Tools'); rt.openDrawer('working-guidelines'); await flush(10);
-    assert.equal(drawer.querySelector('.agy-ms-title')?.textContent, 'Rules & Safety');
-  } finally { rt.dispose(); studioPrefs.dispose(); }
-});
-
-test('Working guidelines repoRoot override targets /proj/B over active /proj/A and clears on closeDrawer', async t => {
-  const rpcCalls = [];
-  const proposalsByRepo = {
-    '/proj/A': [{ proposalId: 'prop-a', cid: 'conv-settings-1', repoRoot: '/proj/A', target: 'AGENTS.md', why: 'Use npm test in proj A', diff: '+ - Run npm test.' }],
-    '/proj/B': [{ proposalId: 'prop-b', cid: 'conv-settings-1', repoRoot: '/proj/B', target: '.agents/rules/python.md', why: 'Use pytest in proj B', diff: '+ - Run pytest.' }]
-  };
-  const env = withDom(t, `<!doctype html><html data-ag-ux-lang="en"><body> <div id="ag-claude-ux-settings-panel"></div> </body></html>`, {
-    rpc: async (action, payload) => {
-      rpcCalls.push({ action, payload });
-      if (action === 'studio.guidelines.get') {
-        const repoRoot = payload?.repoRoot || ''; const projectName = repoRoot ? repoRoot.split('/').pop() : '';
-        return {
-          ok: true, repoRoot, projectName, rootAgents: { layer: 1, kind: 'root_agents', label: 'AGENTS.md', path: `${repoRoot}/AGENTS.md`, exists: false, lineCount: 0 }, onDemandRules: [],
-          memory: { layer: 3, kind: 'memory', indexPath: `${repoRoot}/.agents/memory/MEMORY.md`, exists: false, topicCount: 0, recentNotes: [] }, recentNotes: [],
-          pendingProposals: [...(proposalsByRepo[repoRoot] || [])], gitProtection: repoRoot ? { repoRoot, effectiveMode: 'observe', overrideMode: 'observe', remoteKill: 'guarded' } : null,
-          deterministicLocks: { present: false }
-        };
-      }
-      if (action === 'studio.guidelines.save') { proposalsByRepo[payload.repoRoot] = []; return { ok: true, proposalId: payload.proposalId, status: 'applied' }; }
-      return { ok: true };
-    }
-  });
-  const { doc, window } = env; window.__agyStudio = { resolveActiveConversationContext: () => ({ repoRoot: '/proj/A' }) }; const { studioPrefs, rt } = settingsRuntime();
-  try {
-    rt.openDrawer('working-guidelines', { repoRoot: '/proj/B' });
-    await flush(10);
-    const drawer = doc.getElementById('agy-maga-settings-drawer');
-    const firstGet = rpcCalls.find(c => c.action === 'studio.guidelines.get'); assert.equal(firstGet?.payload?.repoRoot, '/proj/B');
-    assert.equal(drawer.querySelector('[data-ms-gl-project-chip="1"]')?.textContent, 'B'); drawer.querySelector('[data-ms-action="gl-apply-proposal"]').click();
-    await flush(10); const saveCall = rpcCalls.find(c => c.action === 'studio.guidelines.save'); assert.equal(saveCall?.payload?.repoRoot, '/proj/B');
-    assert.equal(saveCall?.payload?.proposalId, 'prop-b'); rpcCalls.length = 0; rt.closeDrawer(); rt.openDrawer('working-guidelines'); await flush(10);
-    const reopenGet = rpcCalls.find(c => c.action === 'studio.guidelines.get'); assert.equal(reopenGet?.payload?.repoRoot, '/proj/A');
-    assert.equal(drawer.querySelector('[data-ms-gl-project-chip="1"]')?.textContent, 'A');
+    assert.equal(studioPrefs.get().conversationMemoryEnabled, false);
+    drawer.querySelector('[data-ms-kind="studio"][data-ms-key="conversationMemoryEnabled"]').click(); await flush();
+    assert.equal(studioPrefs.get().conversationMemoryEnabled, true);
+    assert.ok(rpcCalls.some(c => c.action === 'anchors.plugin.sync'));
+    rt.pushView('models'); await flush();
+    assert.equal(drawer.querySelector('.agy-ms-title')?.textContent, 'Models & Tools');
   } finally { rt.dispose(); studioPrefs.dispose(); }
 });
 

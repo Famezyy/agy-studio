@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { isCompletedCheckpointStep, selectPrioritizedAnchors } from '../../shared/anchor-paths.mjs';
+import { findMountedMemoryIndexRule } from './project-doc-service.mjs';
 import { ANTIGRAVITY_BRAIN_DIR, HOME, STATE_DIR } from '../../shared/state-paths.mjs';
 import { SAFE_CID_RE, getSafeCid, sha1Short } from '../../shared/cid.mjs';
 import { readJsonl, readJsonSafe, writeAtomicUtf8, writeJsonAtomic } from '../../shared/fs-atomic.mjs';
@@ -135,7 +136,8 @@ function normalizeMemoryNote(rec, mainRoot = '', idx = 0) {
   const noteId = String(rec?.noteId || rec?.id || '').trim() || `note-${sha1Short(`${rec?.cid || ''}|${rec?.topic || ''}|${idx}`)}`, topic = String(rec?.topic || '').trim();
   const relPath = String(rec?.relPath || (topic ? `.agents/memory/${topic}.md` : '.agents/memory/MEMORY.md')).trim();
   const baseRoot = resolveMainRepoRoot(rec?.repoRoot || rec?.mainRoot || rec?.cwd || mainRoot) || mainRoot;
-  const absPath = baseRoot && topic && TOPIC_SLUG_RE.test(topic) ? path.join(baseRoot, '.agents', 'memory', `${topic}.md`) : '', ts = parseTsMs(rec?.createdAt ?? rec?.ts);
+  const absPath = baseRoot && topic && TOPIC_SLUG_RE.test(topic) ? path.join(baseRoot, '.agents', 'memory', `${topic}.md`) : '';
+  const ts = parseTsMs(rec?.createdAt || rec?.ts);
   return {
     ...rec, id: noteId, noteId, cid: String(rec?.cid || '').trim(), repoRoot: baseRoot, topic, relPath, ...(absPath && fs.existsSync(absPath) ? { path: absPath } : {}),
     text: String(rec?.text || '').trim(), undone: Boolean(rec?.undone === true || rec?.status === 'undone'), ts, createdAt: rec?.createdAt ?? ts,
@@ -435,16 +437,21 @@ export function getWorkingGuidelines(payload = {}, opts = {}) {
 
   const pendingProposals = readJsonl(paths.proposalsFile).map((rec, idx) => normalizeProposal(rec, idx))
     .filter((p) => p.status === 'pending' && (p.ts <= 0 || nowMs - p.ts <= PROPOSAL_TTL_MS) && (!mainKey || repoKeyOf(p.repoRoot) === mainKey));
+  const memoryIndexRuleRel = findMountedMemoryIndexRule(mainRoot);
+  const memoryIndexMounted = Boolean(memoryIndexRuleRel);
   const memoryNotes = readJsonl(paths.journalFile).map((rec, idx) => normalizeMemoryNote(rec, mainRoot, idx))
-    .filter((n) => !n.undone && (!mainKey || !n.repoRoot || normalizePolicyKey(n.repoRoot) === mainKey)).reverse().slice(0, 20);
+    .filter((n) => !n.undone && (!mainKey || !n.repoRoot || normalizePolicyKey(n.repoRoot) === mainKey)).reverse().slice(0, 20)
+    .map(note => ({ ...note, createdAt: Number(note.createdAt) || note.ts || 0 }));
   const rootAgents = { layer: 1, kind: 'root_agents', label: 'AGENTS.md', relPath: 'AGENTS.md', path: agentsPath, exists: agentsExists, lineCount: agentsLines, count: agentsLines };
   const memory = {
     layer: 3, kind: 'memory', label: '.agents/memory/MEMORY.md', path: indexPath, indexPath,
     exists: indexExists || topicCount > 0, indexExists, topicCount, count: topicCount, topics, recentNotes: memoryNotes,
+    indexMounted: memoryIndexMounted, indexRuleRel: memoryIndexRuleRel,
   };
   return {
     ok: true, scope: payload.scope === 'global' ? 'global' : 'project', repoRoot: mainRoot, projectName: mainRoot ? path.basename(mainRoot) : '',
     fastIoRulesEnabled: prefs.fastIoRulesEnabled !== false, rootAgents, onDemandRules: rules, rules, memory,
+    memoryIndexMounted, memoryIndexRuleRel,
     sources: [{ kind: 'global_agents', label: '~/.gemini/AGENTS.md', path: globalAgentsPath, scope: 'global', exists: globalExists, lineCount: globalLines, count: globalLines }, ...(mainRoot ? [rootAgents, ...rules, memory] : [])],
     deterministicLocks: inspectLocksSummary(mainRoot), gitProtection: inspectGitPolicy(mainRoot, paths.policyFile),
     pendingProposals, memoryNotes, recentNotes: memoryNotes,

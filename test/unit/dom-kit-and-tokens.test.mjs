@@ -276,7 +276,7 @@ test('Pure-DOM Studio Settings Runtime navigates all L1/L2/L3 views cleanly with
   assert.deepEqual(getViewMeta('models-codex', (_z, en) => en), { title: 'Codex Connection & Relay', parent: 'Models & Tools' });
   assert.deepEqual(getViewMeta('models-catalog', (_z, en) => en), { title: 'Model Catalog', parent: 'Models & Tools' });
   assert.deepEqual(getViewMeta('automation', (_z, en) => en), { title: 'Workflow & Automation', parent: 'AGY Studio Settings' });
-  assert.deepEqual(getViewMeta('rules-git-repos', (_z, en) => en), { title: 'Repository Policies & Blocks', parent: 'Rules & Safety' });
+  assert.deepEqual(getViewMeta('rules-git-repos', (_z, en) => en), { title: 'Repository Policies & Blocks', parent: 'Safety & Behavior' });
   const gateHost = doc.createElement('div');
   gateHost.appendChild(renderL2Automation({ opusGateModel: 'opus', opusGateCarbonFallback: true }, { L: (_z, e) => e, doc }));
   assert.equal(gateHost.querySelector('[data-ms-key="opusGateCarbonFallback"]'), null);

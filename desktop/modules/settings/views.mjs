@@ -14,13 +14,13 @@ import { getAccentLabel, getAppearanceEntrySummary, getWallpaperLabel, renderL2A
 import { formatAutomationSummary, formatCompactionSummary, formatReviewSummary, formatReviewerLabel, renderL2Automation } from './views-autonomy.mjs';
 import { formatChatSummary, renderL2Chat, renderStepStreamPreview } from './views-chat.mjs';
 import { getCodexChannelSummary, getHostExecutorSummary, renderCodexStatusRow, renderL2Models, renderL3Codex, renderL3ModelsCatalog } from './views-models.mjs';
-import { formatRulesSummary, formatWorkingGuidelinesSummary, renderL2Rules, renderL3GitWorkflow } from './views-rules.mjs';
+import { formatRulesSummary, renderL2Rules, renderL3GitWorkflow } from './views-rules.mjs';
 import { formatSystemSummary, renderL2System } from './views-system.mjs';
 
 export {
   LEGACY_VIEW_ALIASES, SETTINGS_CATEGORIES, SETTINGS_VIEWS, buildBreadcrumbTrail, formatAutomationSummary,
   formatCompactionSummary, formatReviewSummary, formatReviewerLabel, formatRulesSummary, formatSystemSummary,
-  formatWorkingGuidelinesSummary, getAccentLabel, getAppearanceEntrySummary, getCodexChannelSummary,
+  getAccentLabel, getAppearanceEntrySummary, getCodexChannelSummary,
   getHostExecutorSummary, getRemoteL1Summary, getViewMeta, getViewRequiredLoaders, getWallpaperLabel,
   renderCodexStatusRow, renderDrillRow, renderL2Appearance, renderL2Automation, renderL2Chat, renderL2Models,
   renderL2Remote, renderL2Rules, renderL2System, renderL3AppearanceWallpaper, renderL3Codex, renderL3GitWorkflow,
