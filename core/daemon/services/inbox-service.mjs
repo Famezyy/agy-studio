@@ -38,7 +38,7 @@ import {
 } from '../worktrees.mjs';
 import { inspectConversationBgState, redactCommandPreview } from './bg-task-status.mjs';
 import {
-  invalidateInboxGitCache, readAuthorizedProjectCatalog, resetInboxGitCache,
+  MAX_SCAN_REPOS, invalidateInboxGitCache, readAuthorizedProjectCatalog, resetInboxGitCache,
   scanInboxGitLayerAsync, sha1Short, verifyWaitingStepAgainstLocks,
 } from './inbox-git-scan.mjs';
 import { isSubagentConversationFromDb, loadQuotaState, resolveReviewerSpec } from './opus-gate-service.mjs';
@@ -182,11 +182,16 @@ function isConversationActiveRecord(c) {
  * capping at 200, validates CIDs, and normalizes waiting steps with deterministic SHA hashes (P1-2 & P2-1).
  */
 export function sanitizeLiveConversationsInput(rawList) {
+  return scanLocalConversations(rawList, {});
+}
+
+function scanLocalConversations(rawList, scan) {
   if (!Array.isArray(rawList)) return [];
   const candidates = [];
   const seen = new Set();
 
   const scanCap = Math.min(rawList.length, MAX_RAW_LIVE_SCAN);
+  if (rawList.length > scanCap) scan.truncated = true;
   for (let i = 0; i < scanCap; i += 1) {
     const raw = rawList[i];
     if (!raw || typeof raw !== 'object') continue;
@@ -200,20 +205,20 @@ export function sanitizeLiveConversationsInput(rawList) {
     const rawParent = typeof raw.parentConversationId === 'string' ? raw.parentConversationId.trim() : '';
     const parentConversationId = rawParent && SAFE_CID_RE.test(rawParent) && rawParent !== id ? rawParent : '';
 
-    const rawSteps = Array.isArray(raw.waitingSteps) ? raw.waitingSteps.slice(0, MAX_WAITING_PER_CONVO) : [];
+    const rawSteps = boundedRows(raw.waitingSteps, MAX_WAITING_PER_CONVO, scan);
     const cleanedSteps = rawSteps.map(sanitizeWaitingStepInput).filter(Boolean);
     const normalizedSteps = normalizeWaitingStepsWithSha(id, cleanedSteps).map((norm, idx) => ({
       ...norm,
       ...(cleanedSteps[idx]?.targetPath ? { targetPath: cleanedSteps[idx].targetPath } : {}),
     }));
 
-    const rawWaitingSubs = Array.isArray(raw.waitingSubagents) ? raw.waitingSubagents.slice(0, 16) : [];
+    const rawWaitingSubs = boundedRows(raw.waitingSubagents, 16, scan);
     const waitingSubagents = [];
     for (const sub of rawWaitingSubs) {
       if (!sub || typeof sub !== 'object') continue;
       const subId = typeof sub.id === 'string' ? sub.id.trim() : '';
       if (!subId || isReadOnlyRemoteEntry(sub) || !SAFE_CID_RE.test(subId) || subId === id) continue;
-      const subCleaned = (Array.isArray(sub.waitingSteps) ? sub.waitingSteps.slice(0, MAX_WAITING_PER_CONVO) : [])
+      const subCleaned = boundedRows(sub.waitingSteps, MAX_WAITING_PER_CONVO, scan)
         .map(sanitizeWaitingStepInput)
         .filter(Boolean);
       if (subCleaned.length === 0) continue;
@@ -250,7 +255,13 @@ export function sanitizeLiveConversationsInput(rawList) {
     });
   }
 
-  return candidates.slice(0, MAX_LIVE_CONVERSATIONS).map(({ _origIdx, ...rec }) => rec);
+  return boundedRows(candidates, MAX_LIVE_CONVERSATIONS, scan).map(({ _origIdx, ...rec }) => rec);
+}
+
+function boundedRows(rows, limit, scan) {
+  if (!Array.isArray(rows)) return [];
+  if (rows.length > limit) scan.truncated = true;
+  return rows.slice(0, limit);
 }
 
 function bindingFields({ project, repoRoot, worktreePath, branch }) {
@@ -479,9 +490,12 @@ function collectReviewItems(convoById, convWtMap, catalog, opts = {}) {
   // 1. Active proposals (suppress subagents, and suppress while chat is RUNNING or an active child reviewer is already in flight)
   try {
     if (proposalsDir && fs.existsSync(proposalsDir)) {
-      const ents = fs.readdirSync(proposalsDir, { withFileTypes: true }).slice(0, MAX_PROPOSAL_FILES * 2);
+      const ents = boundedRows(fs.readdirSync(proposalsDir, { withFileTypes: true }), MAX_PROPOSAL_FILES * 2, opts.scan);
       for (const ent of ents) {
-        if (items.length >= MAX_PROPOSAL_FILES) break;
+        if (items.length >= MAX_PROPOSAL_FILES) {
+          opts.scan.truncated = true;
+          break;
+        }
         if (!ent.isFile() || !ent.name.endsWith('.json')) continue;
         const cid = ent.name.slice(0, -'.json'.length);
         if (!SAFE_CID_RE.test(cid)) continue;
@@ -528,12 +542,12 @@ function collectReviewItems(convoById, convWtMap, catalog, opts = {}) {
         });
       }
     }
-  } catch {}
+  } catch { opts.scan.failed = true; }
 
   // 2. Unresolved REVISE / HOLD verdicts from opus-gate-data (drop stale verdicts when linked worktree was landed/deleted)
   try {
     if (pluginDataDir && fs.existsSync(pluginDataDir)) {
-      const ents = fs.readdirSync(pluginDataDir, { withFileTypes: true }).slice(0, MAX_PROPOSAL_FILES * 2);
+      const ents = boundedRows(fs.readdirSync(pluginDataDir, { withFileTypes: true }), MAX_PROPOSAL_FILES * 2, opts.scan);
       for (const ent of ents) {
         if (!ent.isFile() || !ent.name.endsWith('.json')) continue;
         const cid = ent.name.slice(0, -'.json'.length);
@@ -582,7 +596,7 @@ function collectReviewItems(convoById, convWtMap, catalog, opts = {}) {
         });
       }
     }
-  } catch {}
+  } catch { opts.scan.failed = true; }
 
   return items;
 }
@@ -666,6 +680,16 @@ function collectStalledBgAlerts(conversations, blockingCids, convWtMap, catalog,
   const brainDir = opts.brainDir || ANTIGRAVITY_BRAIN_DIR;
   const childrenByParent = opts.childrenByParent || new Map();
   const inspectFn = opts.inspectBgState || inspectConversationBgState;
+  const inspect = (cid) => {
+    try {
+      const bg = inspectFn(cid, { conversationsDir });
+      if (bg?.degraded) opts.scan.failed = true;
+      return bg;
+    } catch {
+      opts.scan.failed = true;
+      return null;
+    }
+  };
   const items = [];
   const reportedChildCids = new Set();
   let inspected = 0;
@@ -677,7 +701,6 @@ function collectStalledBgAlerts(conversations, blockingCids, convWtMap, catalog,
   ];
 
   for (const c of orderedConversations) {
-    if (inspected >= MAX_STALL_INSPECTIONS) break;
     if (!c || !SAFE_CID_RE.test(c.id)) continue;
     if (blockingCids.has(c.id)) continue;
     if (c.parentConversationId && reportedChildCids.has(c.id)) continue;
@@ -693,12 +716,14 @@ function collectStalledBgAlerts(conversations, blockingCids, convWtMap, catalog,
     let latestChildActivityMs = 0;
 
     for (const child of activeChildren) {
-      if (inspected >= MAX_STALL_INSPECTIONS) break;
+      if (inspected >= MAX_STALL_INSPECTIONS) {
+        opts.scan.truncated = true;
+        break;
+      }
       inspected += 1;
       reportedChildCids.add(child.id);
 
-      let childBg = null;
-      try { childBg = inspectFn(child.id, { conversationsDir }); } catch { childBg = null; }
+      const childBg = inspect(child.id);
 
       const childActivityMs = Math.max(
         readConversationLastActivityMs(child.id, conversationsDir, child.lastModifiedTime || 0),
@@ -745,11 +770,14 @@ function collectStalledBgAlerts(conversations, blockingCids, convWtMap, catalog,
       }
     }
 
-    if (!isActiveBg || inspected >= MAX_STALL_INSPECTIONS) continue;
+    if (!isActiveBg) continue;
+    if (inspected >= MAX_STALL_INSPECTIONS) {
+      opts.scan.truncated = true;
+      break;
+    }
     inspected += 1;
 
-    let bg = null;
-    try { bg = inspectFn(c.id, { conversationsDir }); } catch { bg = null; }
+    const bg = inspect(c.id);
     if (!bg || bg.degraded || bg.kind === 'timer' || bg.isDaemon === true) continue; // Scheduled timers & daemons intentionally wait
     if (bg.kind !== 'subagent' && bg.kind !== 'command' && bg.kind !== 'bg-wait') continue;
     if (bg.kind === 'subagent' && emittedChildAlertForParent) continue;
@@ -912,17 +940,31 @@ export async function buildDecisionInbox(params = {}, opts = {}) {
   let rawConversations = Array.isArray(params?.liveConversations)
     ? params.liveConversations
     : Array.isArray(liveConversations) ? liveConversations : null;
-  if (!rawConversations) {
+  const liveSupplied = rawConversations !== null;
+  const scan = { failed: false, truncated: false };
+  if (!liveSupplied) {
     try {
       const diskRes = (opts.readConversationListFromDisk || readConversationListFromDisk)({
         includeSubagents: true,
         ...(opts.antigravityDir ? { antigravityDir: opts.antigravityDir } : {}),
       });
+      scan.failed = !Array.isArray(diskRes?.conversations) || Boolean(diskRes.degraded || diskRes.ok === false || diskRes.error);
+      scan.truncated = Boolean(diskRes?.truncated);
       rawConversations = Array.isArray(diskRes?.conversations) ? diskRes.conversations : [];
-    } catch { rawConversations = []; }
+    } catch {
+      scan.failed = true;
+      rawConversations = [];
+    }
   }
-  const conversations = sanitizeLiveConversationsInput(rawConversations);
-  const remoteItems = filterProjectId ? [] : collectRemoteInboxItems(sanitizeRemoteConversationsInput(rawConversations), now);
+  const conversations = scanLocalConversations(rawConversations, scan);
+  const remote = filterProjectId ? [] : sanitizeRemoteConversationsInput(rawConversations);
+  const remoteItems = collectRemoteInboxItems(remote, now);
+  // Detect waiting steps dropped by the remote card limit without duplicating the formatter's cap.
+  if (remote.length) {
+    const shown = new Set(remoteItems.map(item => item.meta.waitingStepHash));
+    const omitted = c => c.waitingSteps.some(step => !shown.has(step.waitingStepHash));
+    if (remote.some(c => omitted(c) || c.waitingSubagents.some(omitted))) scan.truncated = true;
+  }
   const convoById = new Map(conversations.map((c) => [c.id, c]));
 
   // Fast Layer (uncached — never collides across Desktop & Remote snapshots)
@@ -931,22 +973,33 @@ export async function buildDecisionInbox(params = {}, opts = {}) {
   const { activeConversationCids, activeChildrenByParent, childrenByParent, parentByCid, activeWorktreeNorms } =
     buildActiveStateMaps(conversations, blockingCids, convWtMap);
   const reviewItems = collectReviewItems(convoById, convWtMap, catalog, {
-    ...localOpts, activeChildrenByParent, parentByCid, now,
+    ...localOpts, activeChildrenByParent, parentByCid, now, scan,
   });
   const stallItems = collectStalledBgAlerts(conversations, blockingCids, convWtMap, catalog, {
-    ...localOpts, childrenByParent, now,
+    ...localOpts, childrenByParent, now, scan,
   });
 
   // Git Layer (daemon-wide 20s cache + concurrency cap = 4)
-  let gitScan = { collisions: [], landables: [], scannedAt: now, fromCache: false };
-  if (opts.skipGitScan !== true) {
+  let gitScan = {};
+  let gitScanned = false;
+  let gitError = '';
+  if (opts.skipGitScan === true) {
+    gitError = 'git_scan_skipped';
+  } else {
     try {
       gitScan = await (opts.scanGitLayer || scanInboxGitLayerAsync)({
         ...localOpts, projectCatalog: catalog, force: Boolean(params?.force),
         fastOnly: Boolean(params?.fastOnly), now,
-      });
+      }) ?? {};
+      gitScanned = Array.isArray(gitScan.collisions) && Array.isArray(gitScan.landables);
+      // Never forward per-repository errors, which may contain paths or command arguments.
+      if (!gitScanned || gitScan.scanFailed || gitScan.failedRepos?.length || gitScan.degraded ||
+          gitScan.gitDegraded || gitScan.failed || gitScan.ok === false || gitScan.error || gitScan.scanError) {
+        gitError = 'git_scan_failed';
+      }
+      if (gitScan.truncated || catalog.list.length > MAX_SCAN_REPOS) scan.truncated = true;
     } catch {
-      gitScan = { collisions: [], landables: [], scannedAt: now, fromCache: false };
+      gitError = 'git_scan_failed';
     }
   }
   const gitItems = buildGitLayerItems(gitScan, convoById, {
@@ -981,5 +1034,10 @@ export async function buildDecisionInbox(params = {}, opts = {}) {
   return {
     ok: true, schema: INBOX_SCHEMA_VERSION, generatedAt: now, gitScannedAt: gitScan.scannedAt || now,
     gitFromCache: Boolean(gitScan.fromCache), counts, items: merged, ...remoteInboxFields(remoteItems),
+    coverage: {
+      complete: !scan.failed && !scan.truncated && gitScanned && !gitError,
+      liveSupplied, gitScanned, gitDegraded: Boolean(gitError), gitError,
+      localCount: merged.length, remoteCount: remoteItems.length, truncated: scan.truncated, observedAt: now,
+    },
   };
 }

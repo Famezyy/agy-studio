@@ -7,6 +7,7 @@ export const RPC_CONTRACT = Object.freeze({
   'studio.prefs.get': action(4000),
   'studio.prefs.save': action(),
   'studio.overview.get': action(6000),
+  'studio.inbox.get': action(6000),
   'studio.usage.get': action(12000),
   'studio.version.get': action(),
   'studio.update.check': action(15000),
