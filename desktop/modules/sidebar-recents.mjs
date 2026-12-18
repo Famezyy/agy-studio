@@ -289,7 +289,7 @@ export function createSidebarRecentsModule(rt) {
   function syncEnvironmentBar(host, controls, machines = []) {
     let bar = elementById(envBarId);
     const active = controls ? activeEnvironments(controls) : [];
-    const online = machines.filter(m => m.availability === 'online');
+    const online = machines.filter(m => m.online);
     const selected = m => active.includes('env:' + m.id);
     // Keep a way back to All while the native provider is still resolving a filter.
     const unresolved = active.some(key => !online.some(m => key === 'env:' + m.id));
@@ -302,15 +302,14 @@ export function createSidebarRecentsModule(rt) {
       envSignature = '';
     }
     mountBeforeHost(bar, host, host);
-    const signature = JSON.stringify([FEAT.i18n, active, machines.map(m => [m.id, m.label, m.availability, m.counts.waiting])]);
+    const signature = JSON.stringify([FEAT.i18n, active, online.map(m => [m.id, m.label, m.counts.waiting])]);
     if (signature === envSignature) return;
     envSignature = signature;
     const open = Boolean(findOne(bar, '.ag-sb-env-trigger[aria-expanded="true"]'));
-    const offline = machines.filter(m => m.availability === 'offline').length;
     const all = L('全部', 'All');
-    const current = machines.find(selected);
-    const title = active.length > 1 ? L('多台机器', 'Multiple machines')
-      : current ? machineLabel(current, L) : active[0]?.slice(4).replace(/^rc~/, '') || all;
+    const current = online.find(selected);
+    const title = unresolved ? L('切换终端', 'Switch terminal')
+      : active.length > 1 ? L('多台终端', 'Multiple terminals') : current ? machineLabel(current, L) : all;
     const alert = () => h('span', { className: 'ag-machine-dot is-waiting', 'aria-label': L('待处理', 'Pending') });
     const name = label => h('span', { className: 'ag-proj-truncate ag-sb-env-name' }, label);
     const option = machine => {
@@ -326,11 +325,7 @@ export function createSidebarRecentsModule(rt) {
       }, machine && machineDot(machine), name(machine ? machineLabel(machine, L) : all),
       machine?.counts.waiting > 0 && alert(), checked && '✓');
     };
-    const menu = h('div', { className: 'ag-sb-env-menu' }, option(null), online.map(option),
-      offline > 0 && h('button', {
-        type: 'button', className: 'ag-sb-env-offline',
-        onClick() { closeEnvironmentMenu(); rt.projects?.openProjectsView?.('__offline__'); },
-      }, offline + L(' 台离线 ›', ' offline ›')));
+    const menu = h('div', { className: 'ag-sb-env-menu' }, option(null), online.map(option));
     menu.hidden = !open;
     const trigger = h('button', {
       type: 'button', className: 'ag-sb-env-trigger', 'aria-expanded': String(open), title,
@@ -340,7 +335,7 @@ export function createSidebarRecentsModule(rt) {
       },
     }, current && machineDot(current), name(title),
     active.length > 0 && online.some(m => !selected(m) && m.counts.waiting > 0) && alert(), '▾');
-    setAttr(bar, 'aria-label', L('机器筛选', 'Filter by machine'));
+    setAttr(bar, 'aria-label', L('终端筛选', 'Filter by terminal'));
     setChildren(bar, trigger, menu);
   }
 

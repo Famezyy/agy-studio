@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
-import { waitFor } from '../helpers/wait.mjs';
+import { buildUserCustomJs } from '../../studio/build.mjs';
 import {
   bulkCategorizeRoutineSeries, canonicalInstanceKey, clearProjectHubCategory, DEFAULT_PROJECT_HUB,
   isValidInstanceKey, parseInstanceKey, sanitizeProjectHubPrefs, setProjectHubCategory, validateProjectHubPrefs,
@@ -180,9 +180,9 @@ test('AC1 recurring hints respect host boundaries, manual runs and series > inst
   assert.equal(undo.rev, 4);
 });
 
-const bundle = readFileSync(new URL('../../user/custom.js', import.meta.url), 'utf8');
+const { code: bundle } = await buildUserCustomJs({ writeToRepo: false });
 
-function desktop(t, summaries, { locations = machines(), filterBy = ['pinned', 'env:local'], prefs, bridge } = {}) {
+function desktop(t, summaries, { locations = machines(), filterBy = ['pinned', 'env:local'], prefs, bridge, i18n = false } = {}) {
   const { window } = new JSDOM(
     '<aside class="bg-sidebar"><button data-testid="automations-button"></button>' +
     '<button data-testid="customize-sidebar-button"></button><div data-testid="conversation-list-sidebar"></div></aside>',
@@ -204,7 +204,7 @@ function desktop(t, summaries, { locations = machines(), filterBy = ['pinned', '
     memoizedProps: { sidebarStore: { getState: () => state } },
   };
   window.TextEncoder = TextEncoder;
-  window.ctx = { modules: { i18n: false, claudeUxProjects: true }, studioPrefs: prefs, onCleanup() {} };
+  window.ctx = { modules: { i18n, claudeUxProjects: true }, studioPrefs: prefs, onCleanup() {} };
   if (bridge) window.__agProjectCall = bridge;
   t.after(() => { window.__agyStudio?.dispose(); window.close(); });
   window.eval(bundle);
@@ -222,13 +222,15 @@ test('AC4 dropdown hides for one online machine and preserves an unresolved or o
   assert.equal(find('#ag-sb-env-bar'), null);
   controls.filterBy.splice(1, 1, 'env:rc~home');
   sync();
-  assert.match(find('.ag-sb-env-trigger').textContent, /home-5080/);
+  assert.equal(find('.ag-sb-env-trigger .ag-sb-env-name').textContent, 'Switch terminal');
   assert.equal(find('[data-env="env:rc~home"]'), null);
   locations[1].availability = 'offline';
   sync();
   assert.deepEqual(calls, []);
   find('.ag-sb-env-trigger').click();
-  assert.match(find('.ag-sb-env-offline').textContent, /2/);
+  assert.equal(find('.ag-sb-env-offline'), null);
+  assert.doesNotMatch(find('#ag-sb-env-bar').textContent, /home-5080|lab-6750gre|offline|台离线/);
+  assert.ok(find('[data-env="env:local"]'));
   find('[data-env=""]').click();
   sync();
   assert.deepEqual(controls.filterBy, ['pinned']);
@@ -238,6 +240,7 @@ test('AC4 dropdown hides for one online machine and preserves an unresolved or o
 test('AC4 online menu is idempotent, shows background approvals and closes on Escape or outside click', t => {
   const { window, doc, find, controls, calls, sync } = desktop(t, { [cid('home', 1)]: chat('Deploy', waiting) });
   const trigger = find('.ag-sb-env-trigger'), menu = find('.ag-sb-env-menu');
+  assert.equal(find('#ag-sb-env-bar').getAttribute('aria-label'), 'Filter by terminal');
   assert.ok(trigger.querySelector('.is-waiting'));
   trigger.click();
   assert.ok(menu.querySelector('[data-env="env:rc~home"] .is-waiting'));
@@ -259,15 +262,44 @@ test('AC4 online menu is idempotent, shows background approvals and closes on Es
   assert.equal(find('.ag-sb-env-trigger .is-waiting'), null);
 });
 
-test('AC4 AC6 offline shortcut switches to machines and focuses the disconnected host', async t => {
-  const { doc, find } = desktop(t, { [cid('lab', 1)]: chat('Cached', waiting) });
+test('V2 online-only sidebar, cockpit, queue and terminal view omit offline, unknown and cached rows', t => {
+  const summaries = {
+    here: chat('Local report', unread), [cid('home', 1)]: chat('Home work', waiting),
+    [cid('lab', 1)]: chat('Disconnected', waiting), [cid('other', 1)]: { summary: 'Unresolved', ...waiting },
+    [cid('home', 2)]: chat('Cached', { ...unread, offlineRemoteControlCache: true }),
+    [cid('home', 3)]: { summary: 'Cached standalone', offlineRemoteControlCache: true },
+  };
+  const { doc, find, nav, controls, sync } = desktop(t, summaries, { i18n: true });
   find('.ag-sb-env-trigger').click();
-  find('.ag-sb-env-offline').click();
-  assert.ok(find('.ag-sb-env-menu').hidden);
-  assert.equal(find('#ag-claude-projects-view').dataset.agProjView, 'machines');
-  const section = find('[data-machine-id="rc~lab"]');
-  assert.ok(section.querySelector('[data-status="offline"]'));
-  await waitFor(() => section.contains(doc.activeElement));
+  const bar = find('#ag-sb-env-bar');
+  assert.equal(bar.getAttribute('aria-label'), '终端筛选');
+  assert.deepEqual([...bar.querySelectorAll('.ag-sb-env-menu button')].map(b => b.dataset.env),
+    ['', 'env:local', 'env:rc~home']);
+  assert.equal(find('.ag-sb-env-offline'), null);
+  assert.doesNotMatch(bar.textContent, /台离线|lab-6750gre|机器筛选/);
+  nav.click();
+  const view = find('#ag-claude-projects-view');
+  assert.deepEqual([...view.querySelectorAll('[data-view]')].map(b => b.textContent), ['驾驶舱', '队列', '按终端']);
+  assert.equal(view.querySelector('.ag-hub-offline'), null);
+  assert.equal(view.querySelectorAll('.ag-hub-terminal-section').length, 2);
+  assert.equal(view.querySelector('[data-kind="report"]').dataset.cid, 'here');
+  const excluded = /按机器|lab-6750gre|Disconnected|Unresolved|Cached|离线归档|离线缓存/;
+  assert.doesNotMatch(view.textContent, excluded);
+  for (const key of ['queue', 'machines']) {
+    find('[data-view="' + key + '"]').click();
+    assert.doesNotMatch(view.textContent, excluded);
+    assert.equal(view.querySelectorAll('[data-ag-chat-id]').length, 2);
+    assert.equal(find('[data-filter="waiting"] b').textContent, '1');
+    assert.equal(find('[data-filter="unread"] b').textContent, '1');
+  }
+  assert.deepEqual([...doc.querySelectorAll('.ag-proj-machine')].map(el => el.dataset.machineId), ['local', 'rc~home']);
+  controls.locations[1].availability = 'offline';
+  sync();
+  assert.equal(find('[data-machine-id="rc~home"]'), null);
+  assert.equal(find('#ag-sb-env-bar'), null);
+  find('[data-view="hub"]').click();
+  assert.equal(find('[data-terminal-id="rc~home"]'), null);
+  assert.equal(find('.ag-hub-dec-card[data-kind="approval"]'), null);
 });
 
 test('AC5 global badge outranks reports and excludes offline, unknown, cached and routine noise', t => {

@@ -271,7 +271,9 @@ export function createProjectWorkspaceUi(ctx, actions) {
   const collapsedMachines = new Set(), collapsedProjects = new Set(), expanded = new Set();
   let view = 'hub', filter = 'all', root, search, body, strip, tabs, focusId;
   let inputs = [], snapshot, hubSnapshot, rendered, minute;
-  let inbox, inboxRequest, inboxSource, activeRoomId, roomBucket, showroomScroll, offlineOpen;
+  let inbox, inboxRequest, inboxSource, activeRoomId, roomBucket, showroomScroll;
+  const collapsedTerminals = new Set();
+  let activeCategory = 'all';
   let renderedHub, dismissed = false, routineOpen = false;
   const hubPrefs = () => actions.studioPrefs?.()?.get()?.projectHub || DEFAULT_PROJECT_HUB;
   const rowsByChat = new WeakMap();
@@ -332,7 +334,6 @@ export function createProjectWorkspaceUi(ctx, actions) {
     h('span', { className: 'ag-proj-glyph', 'data-kind': statusKind },
       statusGlyph(statusKind, chat.waiting ? pending : runningSubkind) || (chat.pinned && ICONS.RECENT_PIN_SVG())),
     span('ag-proj-title ag-proj-truncate', title),
-    chat.offlineCache && meta(L('离线缓存', 'Offline cache')),
     showContext && chip(machineLabel(machine, L), machine.label),
     showContext && chat.projectName && chip(chat.projectName),
     chat.readOnly && meta(L('只读', 'Read-only')), meta(actions.formatProjectTimeAgo(chat.lastSec)));
@@ -387,7 +388,7 @@ export function createProjectWorkspaceUi(ctx, actions) {
   }
 
   function machineBlock(machine, matches, query) {
-    const { id, label, online, counts, readOnlyReason } = machine;
+    const { id, label, counts, readOnlyReason } = machine;
     const closed = collapsedMachines.has(id);
     const projects = machine.projects.map(project => ({ project, chats: project.chats.filter(matches) }))
       .filter(({ project, chats }) => chats.length || (filter === 'all' && includes(project.name, query) &&
@@ -404,16 +405,7 @@ export function createProjectWorkspaceUi(ctx, actions) {
     }, machineDot(machine));
     const names = labels();
     const summary = ['waiting', 'running', 'unread'].map(key => names[key] + ' ' + counts[key]).join(' · ');
-    const status = machine.availability === 'unknown' ? L('连接中', 'Connecting')
-      : online ? L('在线', 'Online') : L('离线', 'Offline');
-    if (focusId === '__offline__' && machine.availability === 'offline') {
-      focusId = null;
-      ctx.frame(() => {
-        if (!toggle.isConnected) return;
-        toggle.focus({ preventScroll: true });
-        toggle.scrollIntoView?.({ block: 'center' });
-      });
-    }
+    const status = L('在线', 'Online');
     return h('section', { className: 'ag-proj-machine', 'data-machine-id': id, 'data-availability': machine.availability },
       h('div', { className: 'ag-proj-head' }, toggle, chip(status, readOnlyReason || status),
         readOnlyReason && span('ag-proj-truncate', readOnlyReason, readOnlyReason), meta(summary)),
@@ -464,7 +456,8 @@ export function createProjectWorkspaceUi(ctx, actions) {
     const id = activeRoomId;
     switchView('hub');
     body.scrollTop = showroomScroll;
-    [...findAll(body, '.ag-hub-card')].find(card => card.dataset.logicalId === id)?.focus({ preventScroll: true });
+    const cards = [...findAll(body, '.ag-hub-card')].filter(card => card.dataset.logicalId === id);
+    (cards.find(card => card.dataset.instanceKey === roomBucket.instanceKey) || cards[0])?.focus({ preventScroll: true });
   }
 
   function escape() {
@@ -488,17 +481,17 @@ export function createProjectWorkspaceUi(ctx, actions) {
 
   const showQueue = () => { filter = 'all'; switchView('queue'); };
   const hubRoom = createProjectRoomView({
-    L, formatAge: actions.formatProjectTimeAgo, onBack: back, onDecisionAction,
+    L: (zh, en) => en === 'Machine' ? L('按终端', 'By terminal') : L(zh, en),
+    formatAge: actions.formatProjectTimeAgo, onBack: back, onDecisionAction,
     onOpenChat: actions.openConversationFromProject,
     onStartNewChat: project => actions.startNewChatInProject(project),
-    renderDecisionStrip: options => renderHubStrip({ ...options, onShowAll: showQueue }),
+    renderDecisionStrip: options => renderHubStrip({ ...options, formatAge: actions.formatProjectTimeAgo, onShowAll: showQueue }),
     callMapRead: input => rpcReady() && desktopRpc.project.map.read(input),
     callMapSynthesize: input => rpcReady() && desktopRpc.project.map.synthesize(input),
     onSaveSynthesisPrefs: config => changeHub(prefs => setProjectHubSynthesis(prefs, config)),
   });
 
   function drawHub() {
-    hubSnapshot ??= portfolioSnapshot(snapshot);
     const args = { snapshot: hubSnapshot, inbox, projectHubPrefs: renderedHub };
     const decisions = buildHubDecisions(args, Infinity);
     const portfolio = buildLogicalProjects({
@@ -519,13 +512,14 @@ export function createProjectWorkspaceUi(ctx, actions) {
     }
     setChildren(body, renderHubPortfolio({
       portfolio, decisions, L, formatAge: actions.formatProjectTimeAgo,
-      routineExpanded: routineOpen, offlineExpanded: offlineOpen, bulkDismissed: dismissed,
+      routineExpanded: routineOpen, collapsedTerminals, bulkDismissed: dismissed,
+      activeCategory, onFilterChange(key) { activeCategory = key; },
       actions: {
-        openRoom(lp) {
+        openRoom(lp, instanceKey) {
           showroomScroll = body.scrollTop;
           activeRoomId = lp.logicalId;
-          const list = lp.isOffline ? 'offlineProjects' : lp.isRoutine ? 'routineProjects' : 'coreProjects';
-          roomBucket = { list, seriesKey: lp.seriesKey, categoryKey: lp.categoryKey };
+          const list = lp.isRoutine ? 'routineProjects' : 'coreProjects';
+          roomBucket = { list, instanceKey, seriesKey: lp.seriesKey, categoryKey: lp.categoryKey };
           body.scrollTop = 0;
           draw();
           findOne(body, '.ag-hub-room-header button')?.focus({ preventScroll: true });
@@ -533,14 +527,13 @@ export function createProjectWorkspaceUi(ctx, actions) {
         onDecisionAction, onShowAllDecisions: showQueue, onStartNewChat: actions.startNewChatInProject,
         onOpenChat: actions.openConversationFromProject, onBulkMarkRoutine: categorize,
         onToggleRoutine() { routineOpen = !routineOpen; draw(); },
-        onToggleOffline() { offlineOpen = !offlineOpen; draw(); },
         onDismissBulk() { dismissed = true; draw(); },
         onOpenProjectMenu(project, trigger) {
           const bounds = rectOf(trigger);
           actions.openProjectActionMenu(project, bounds.right - 216, bounds.bottom + 6, trigger);
         },
         onLinkProject(lp, trigger) {
-          showLinkPopover(lp, trigger, snapshot, renderedHub, L, members =>
+          showLinkPopover(lp, trigger, hubSnapshot, renderedHub, L, members =>
             changeHub(prefs => linkProjectHubInstances(prefs, members), L('已关联项目', 'Projects linked')));
         },
         onUnlinkGroup: id => changeHub(prefs => unlinkProjectHubGroup(prefs, id), L('已解除关联', 'Projects unlinked')),
@@ -553,7 +546,7 @@ export function createProjectWorkspaceUi(ctx, actions) {
 
   function routineBanner() {
     if (dismissed || !actions.studioPrefs?.()) return null;
-    const series = detectRecurringRoutineSeries(snapshot, renderedHub);
+    const series = detectRecurringRoutineSeries(hubSnapshot, renderedHub);
     if (!series.length) return null;
     const n = series.reduce((total, item) => total + item.count, 0);
     return h('div', { className: 'ag-proj-routine-banner' },
@@ -589,28 +582,20 @@ export function createProjectWorkspaceUi(ctx, actions) {
     for (const tab of tabs) setAttr(tab, 'aria-pressed', tab.dataset.view === view);
     strip.hidden = view === 'hub';
     search.hidden = Boolean(activeRoomId);
+    hubSnapshot ??= portfolioSnapshot(snapshot);
     if (view === 'hub') return drawHub();
-    const { machines } = snapshot;
+    const { machines, triage, byChatId } = hubSnapshot;
     const hosts = new Map(machines.map(machine => [machine.hostId, machine]));
-    const counts = { ...snapshot.counts };
-    if (view === 'queue') {
-      for (const machine of machines) {
-        if (!machine.online) for (const key of Object.keys(snapshot.triage)) counts[key] -= machine.counts[key];
-      }
-    }
     setChildren(strip, Object.entries(labels()).map(([key, label]) => button({
       'data-filter': key, 'aria-pressed': filter === key,
       onClick() { filter = key; body.scrollTop = 0; draw(); },
-    }, label, key !== 'all' && h('b', null, counts[key]))),
-    counts.offlineCached > 0 && meta(L('离线缓存', 'Offline cache') + ' ' + counts.offlineCached));
+    }, label, key !== 'all' && h('b', null, triage[key].length))));
     const query = search.value.trim().toLowerCase();
     const routine = [];
     const matches = chat => {
-      if (view === 'queue' && (!hosts.get(chat.remoteHostId).online || chat.offlineCache)) return false;
       if (filter !== 'all' && !chat[filter]) return false;
       if (query && !includes(chat.title, query) && !includes(chat.projectName, query)) return false;
-      if (chat.projectInstanceKey && !chat.offlineCache && !chat.waiting &&
-          !isCoreProjectChat(chat, snapshot, renderedHub)) {
+      if (chat.projectInstanceKey && !chat.waiting && !isCoreProjectChat(chat, hubSnapshot, renderedHub)) {
         routine.push(chat);
         return false;
       }
@@ -620,7 +605,7 @@ export function createProjectWorkspaceUi(ctx, actions) {
     if (view === 'machines') {
       rows = machines.map(machine => machineBlock(machine, matches, query)).filter(Boolean);
     } else {
-      const queue = filter === 'all' ? [...snapshot.byChatId.values()] : snapshot.triage[filter];
+      const queue = filter === 'all' ? [...byChatId.values()] : triage[filter];
       rows = queue.filter(matches).sort(compareChats).map(chat => chatRow(chat, hosts.get(chat.remoteHostId)));
     }
     if (routine.length) {
@@ -644,7 +629,7 @@ export function createProjectWorkspaceUi(ctx, actions) {
     const placeholder = L('搜索项目或对话', 'Search projects or chats');
     search = h('input', { id: 'ag-proj-search-input', type: 'search', placeholder, value: query, 'aria-label': placeholder });
     bindEvent(search, 'input', () => { body.scrollTop = 0; draw(); });
-    tabs = [['hub', L('展示间', 'Showroom')], ['queue', L('队列', 'Queue')], ['machines', L('按机器', 'By machine')]]
+    tabs = [['hub', L('驾驶舱', 'Cockpit')], ['queue', L('队列', 'Queue')], ['machines', L('按终端', 'By terminal')]]
       .map(([key, text]) => button({ 'data-view': key, onClick: () => switchView(key) }, text));
     strip = h('div', { className: 'ag-proj-strip' });
     body = h('div', { className: 'ag-proj-body' });
@@ -661,7 +646,9 @@ export function createProjectWorkspaceUi(ctx, actions) {
     collapsedMachines.clear();
     collapsedProjects.clear();
     expanded.clear();
-    routineOpen = offlineOpen = false;
+    collapsedTerminals.clear();
+    activeCategory = 'all';
+    routineOpen = false;
     hubRoom.dispose();
     activeRoomId = inbox = inboxSource = inboxRequest = null;
     rendered = root = body = strip = search = tabs = focusId = null;

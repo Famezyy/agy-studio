@@ -5,22 +5,13 @@ import {
 } from '../../../studio/shared/project-hub-classifier.mjs';
 import { buildActivityMatrix14d } from '../../../studio/shared/project-map-schema.mjs';
 import { isReadOnlyProject } from './projection.mjs';
-import { buildHubDecisions, renderDecisionStrip } from './hub-decision-strip.mjs';
+import { actionLabel, buildHubDecisions, categoryOf, renderDecisionStrip, shortAge } from './hub-decision-strip.mjs';
 
 const chinese = zh => zh;
 const lookup = (map, key) => map instanceof Map ? map.get(key) : map && Object.hasOwn(map, key) ? map[key] : null;
 const local = project => !isReadOnlyProject(project) && !project.instanceKey.startsWith('rc~');
 const machineName = (machine, L) => machine.isLocal ? L('本机', 'Local') : machine.label || machine.hostId;
 const priority = lp => lp.waitingCount + lp.landableCount > 0 ? 2 : lp.runningCount > 0 ? 1 : 0;
-
-function shortAge(sec) {
-  if (!sec) return '';
-  const minutes = Math.max(0, Math.floor((Date.now() / 1000 - sec) / 60));
-  if (!minutes) return '刚刚';
-  if (minutes < 60) return minutes + ' 分钟前';
-  if (minutes < 1440) return Math.floor(minutes / 60) + ' 小时前';
-  return Math.floor(minutes / 1440) + ' 天前';
-}
 
 function statusLine(lp, L, formatAge) {
   if (lp.brief?.summary) return lp.brief.summary;
@@ -32,12 +23,13 @@ function statusLine(lp, L, formatAge) {
 function finishProject(lp, briefsByProject) {
   const { instances, chats, decisions, machines, primaryLocalProject } = lp;
   lp.name = lp.seriesKey ? chats[0].title : (primaryLocalProject || instances[0]).name;
-  lp.readOnly = lp.isOffline || !primaryLocalProject;
+  lp.readOnly = !primaryLocalProject;
   lp.isLinked = !!lp.groupId;
-  lp.waitingCount = decisions.filter(item => item.kind !== 'landable').length;
-  lp.landableCount = decisions.length - lp.waitingCount;
-  lp.runningCount = lp.isOffline ? 0 : chats.filter(c => !c.offlineCache && c.running).length;
-  lp.stage = lp.landableCount ? '可合并' : lp.waitingCount ? '待拍板' : lp.runningCount ? '推进中' : '';
+  lp.reportCount = decisions.filter(item => item.kind === 'report').length;
+  lp.landableCount = decisions.filter(item => item.kind === 'landable').length;
+  lp.waitingCount = decisions.length - lp.landableCount - lp.reportCount;
+  lp.runningCount = chats.filter(c => c.running).length;
+  lp.stage = lp.waitingCount ? '待拍板' : lp.landableCount ? '可合并' : lp.runningCount ? '推进中' : '';
   const item = decisions[0];
   lp.primaryAction = item ? { type: item.kind === 'landable' ? 'inspect-land' : 'jump', item } : null;
   const result = !lp.seriesKey && (lookup(briefsByProject, lp.logicalId) ||
@@ -56,49 +48,82 @@ function matchesQuery(lp, needle) {
     .some(value => value?.toLowerCase().includes(needle));
 }
 
-// Unresolved hosts remain visible under By machine. Offline projects are
-// retained for the separate archive, with their cached status suppressed.
+// Keep the native projection intact for sidebar controls. All three workspace
+// views share the same live roots, including triage, search and recurring hints.
 export function portfolioSnapshot(snapshot) {
-  const machines = snapshot.machines.filter(machine => machine.availability !== 'unknown');
-  const hosts = new Set(machines.map(machine => machine.hostId));
-  return {
-    ...snapshot, machines, projects: snapshot.projects.filter(project => hosts.has(project.remoteHostId || '')),
-    triage: { waiting: snapshot.triage.waiting.filter(chat => hosts.has(chat.remoteHostId)) },
-  };
+  if (snapshot.excludedChatIds) return snapshot;
+  const online = (snapshot.machines || []).filter(m => m.online);
+  const ids = new Set(online.map(m => m.id));
+  const excludedChatIds = new Set(), byChatId = new Map(), byProjectId = new Map();
+  const triage = { waiting: [], running: [], unread: [] };
+  const children = new Map();
+  function live(node) {
+    if (node.offlineCache || node.statusKind === 'offline') {
+      excludedChatIds.add(node.cid || node.id);
+      return null;
+    }
+    if (!node.children?.length) return node;
+    const next = node.children.map(child => children.has(child.id) ? children.get(child.id) : live(child)).filter(Boolean);
+    return next.every((child, i) => child === node.children[i]) && next.length === node.children.length
+      ? node : { ...node, children: next, childCount: next.length };
+  }
+  // The projection emits children before their parents, even for deep trees.
+  for (const child of snapshot.childNodes || []) children.set(child.id, live(child));
+  function roots(chats) {
+    const result = [];
+    for (const chat of chats || []) {
+      const root = live(chat);
+      if (!root) continue;
+      result.push(root);
+      byChatId.set(root.cid || root.id, root);
+      for (const key of Object.keys(triage)) if (root[key]) triage[key].push(root);
+    }
+    return result;
+  }
+  for (const project of snapshot.projects || []) {
+    if (!ids.has(parseInstanceKey(project.instanceKey)?.machineKey)) continue;
+    const chats = roots(project.chats);
+    if (!chats.length && project.chats.length) continue;
+    const unchanged = chats.length === project.chats.length && chats.every((chat, i) => chat === project.chats[i]);
+    byProjectId.set(project.instanceKey, unchanged ? project : {
+      ...project, chats, chatCount: chats.length, lastSec: chats.reduce((max, c) => Math.max(max, c.lastSec), 0),
+    });
+  }
+  const machines = online.map(m => ({
+    ...m, standaloneChats: roots(m.standaloneChats),
+    projects: (m.projects || []).map(p => byProjectId.get(p.instanceKey)).filter(Boolean),
+  }));
+  return { machines, projects: [...byProjectId.values()], byProjectId, byChatId, triage, excludedChatIds };
 }
 
 export function buildLogicalProjects({
   snapshot = {}, inbox, projectHubPrefs = DEFAULT_PROJECT_HUB, workspaceStatusMap, briefsByProject, query = '',
   decisions,
 }) {
+  snapshot = portfolioSnapshot(snapshot);
   const prefs = projectHubPrefs.groups && projectHubPrefs.categories
     ? projectHubPrefs : { ...DEFAULT_PROJECT_HUB, ...projectHubPrefs };
   const groups = new Map(), hosts = new Map((snapshot.machines || []).map(m => [m.id, m]));
   for (const group of prefs.groups) for (const key of group.members) groups.set(key, group.id);
   const categories = new Map(prefs.categories.map(c => [c.scope + ':' + c.key, c.value]));
   const rows = new Map(), byChat = new Map(), byInstance = new Map();
-  const offlineMachines = [...hosts.values()].filter(m => m.availability === 'offline');
   const recentOutputs = [];
 
   for (const project of snapshot.projects || []) {
     const key = project.instanceKey, groupId = groups.get(key) || '', logicalId = groupId || key;
     const machineKey = parseInstanceKey(key)?.machineKey;
-    const machine = hosts.get(machineKey) || {
-      id: machineKey, isLocal: local(project), hostId: project.remoteHostId || machineKey?.slice(3),
-    };
-    const isOffline = machine.availability === 'offline' ||
-      (!!project.chats.length && project.chats.every(c => c.offlineCache));
+    const machine = hosts.get(machineKey);
     const instanceCategory = categories.get('instance:' + key);
     const defaultRoutine = (instanceCategory || categories.get('group:' + groupId)) === 'routine';
     const categoryScope = instanceCategory || !groupId ? 'instance' : 'group';
     const categoryKey = categoryScope === 'group' ? groupId : key;
 
     function row(isRoutine, seriesKey = '') {
-      const bucket = isOffline ? 'offline' : isRoutine ? 'routine' : 'core';
+      const bucket = isRoutine ? 'routine' : 'core';
       const id = JSON.stringify([bucket, logicalId, seriesKey || (isRoutine ? categoryKey : '')]);
       if (!rows.has(id)) {
         rows.set(id, {
-          logicalId, groupId, seriesKey, isOffline, isRoutine, lastSec: 0,
+          logicalId, groupId, seriesKey, isRoutine, lastSec: 0,
           categoryScope: seriesKey ? 'series' : categoryScope, categoryKey: seriesKey || categoryKey,
           instances: [], machines: [], chats: [], decisions: [], primaryLocalProject: null,
         });
@@ -107,7 +132,7 @@ export function buildLogicalProjects({
       if (!lp.instances.includes(project)) {
         lp.instances.push(project);
         if (!lp.machines.some(m => m.id === machine.id)) lp.machines.push(machine);
-        if (!isOffline && local(project)) lp.primaryLocalProject ??= project;
+        if (local(project)) lp.primaryLocalProject ??= project;
         if (!byInstance.has(key) || !seriesKey) byInstance.set(key, lp);
       }
       return lp;
@@ -142,23 +167,22 @@ export function buildLogicalProjects({
   }
 
   decisions ??= buildHubDecisions({ snapshot, inbox, projectHubPrefs: prefs }, Infinity);
-  for (const item of decisions.items) {
+  for (const item of decisions.allItems || decisions.items) {
     const lp = byChat.get(item.cid) || byChat.get(item.rootCid) || byInstance.get(item.projectInstanceKey);
-    if (lp && !lp.isOffline) lp.decisions.push(item);
+    if (lp) lp.decisions.push(item);
   }
 
-  const coreProjects = [], routineProjects = [], offlineProjects = [];
+  const coreProjects = [], routineProjects = [];
   const needle = query.trim().toLowerCase();
   for (const lp of rows.values()) {
     finishProject(lp, briefsByProject);
     if (!matchesQuery(lp, needle)) continue;
-    if (lp.isOffline) offlineProjects.push(lp);
-    else if (lp.isRoutine) routineProjects.push(lp);
+    if (lp.isRoutine) routineProjects.push(lp);
     else coreProjects.push(lp);
   }
   coreProjects.sort((a, b) => priority(b) - priority(a) || b.lastSec - a.lastSec);
   return {
-    coreProjects, routineProjects, offlineProjects, offlineMachines, recentOutputs,
+    coreProjects, routineProjects, recentOutputs, terminals: snapshot.machines, briefsByProject, needle, decisions,
     suspectedRoutineSeries: detectRecurringRoutineSeries(snapshot, prefs),
   };
 }
@@ -240,24 +264,35 @@ function projectMenu(lp, L, actions) {
   return { menu, trigger };
 }
 
-function actionLabel(item, L) {
-  if (item.kind === 'landable') return L('查看合并', 'Inspect merge');
-  if (!item.readOnly) {
-    if (item.kind === 'question') return L('去回答', 'Answer');
-    if (item.kind === 'approval' || item.kind === 'lock') return L('去批准', 'Review approval');
-  }
-  return L('跳进对话', 'Open chat');
+// Scope status, menu targets and actions to this instance. Navigation always
+// receives the original logical project so both cards open the same room.
+function instanceCard(room, project, machine, briefsByProject) {
+  if (room.instances.length === 1) return room;
+  const chats = room.chats.filter(c => c.projectInstanceKey === project.instanceKey);
+  const latest = chats.reduce((best, c) => !best || c.lastSec > best.lastSec ? c : best, null);
+  const lp = {
+    ...room, instances: [project], machines: [machine], chats, latest, latestMachine: machine,
+    primaryLocalProject: local(project) ? project : null, lastSec: latest?.lastSec || 0,
+    decisions: room.decisions.filter(d => d.projectInstanceKey === project.instanceKey),
+  };
+  if (lp.categoryScope === 'instance') lp.categoryKey = project.instanceKey;
+  finishProject(lp, briefsByProject);
+  return lp;
 }
 
-function projectCard(lp, L, formatAge, actions) {
+function projectCard(lp, room, L, formatAge, actions) {
   const { menu, trigger } = projectMenu(lp, L, actions);
   const count = lp.waitingCount + lp.landableCount;
   const stage = { 可合并: 'Ready to merge', 待拍板: 'Needs input', 推进中: 'In progress' }[lp.stage];
   const status = statusLine(lp, L, formatAge);
-  const labels = lp.machines.map(m => '● ' + machineName(m, L) + (m.isLocal ? '' : ' 🔒'));
-  const open = () => actions.openRoom?.(lp);
+  const [machine] = lp.machines;
+  const peers = room.machines.filter(m => m.id !== machine.id).map(m => machineName(m, L));
+  const footer = peers.length ? L('↔ 已关联 ', '↔ Linked to ') + peers.slice(0, 2).join(' · ') +
+    (peers.length > 2 ? ' +' + (peers.length - 2) : '') : machineName(machine, L) + (machine.isLocal ? '' : ' 🔒');
+  const open = () => actions.openRoom?.(room, lp.instances[0].instanceKey);
   const card = h('article', {
-    className: 'ag-hub-card', 'data-logical-id': lp.logicalId, tabindex: 0, 'aria-label': lp.name,
+    className: 'ag-hub-card', 'data-logical-id': lp.logicalId, 'data-instance-key': lp.instances[0].instanceKey,
+    tabindex: 0, 'aria-label': lp.name,
     style: { height: '9rem' },
     onClick: open,
     onKeydown(event) {
@@ -278,8 +313,8 @@ function projectCard(lp, L, formatAge, actions) {
   }, lp.briefStale && L('已过期 · ', 'Stale · '), status),
   h('div', {
     className: 'ag-hub-machines ag-hub-workstations ag-hub-card-footer ag-proj-truncate',
-    'data-row': '3', title: labels.join(' · '),
-  }, labels.slice(0, 3).join('　'), labels.length > 3 && '　+' + (labels.length - 3)),
+    'data-row': '3', title: peers.join(' · ') || footer,
+  }, footer),
   lp.primaryAction && button(actionLabel(lp.primaryAction.item, L),
     () => actions.onDecisionAction?.(lp.primaryAction), { className: 'ag-hub-primary' }));
   return h('div', { className: 'ag-hub-card-slot' }, card, menu);
@@ -303,42 +338,65 @@ function routineStrip(projects, expanded, L, actions) {
     }));
 }
 
-function offlineBar(portfolio, expanded, L, actions) {
-  const { offlineProjects, offlineMachines } = portfolio;
-  if (!offlineProjects.length && !offlineMachines.length) return null;
-  return h('section', { className: 'ag-hub-offline' },
-    button(L('离线归档', 'Offline archive') + ' (' + (offlineProjects.length || offlineMachines.length) + ')',
-      () => actions.onToggleOffline?.(), { 'aria-expanded': expanded }),
-    expanded && offlineProjects.map(lp => button(lp.name + ' · ' + lp.oneLineMeta + ' 🔒', () => actions.openRoom?.(lp))),
-    expanded && offlineMachines.filter(m => !offlineProjects.some(lp => lp.machines.includes(m))).map(m =>
-      button(machineName(m, L) + ' 🔒', () => actions.onToggleOffline?.())));
+function terminalSections(portfolio, decisions, collapsed, L, formatAge, actions) {
+  const sections = new Map(portfolio.terminals.map(machine => [machine.id, {
+    machine, cards: [], report: 0, approval: 0, landable: 0,
+  }]));
+  for (const item of decisions.allItems || decisions.items) {
+    const section = sections.get(item.remoteHostId ? 'rc~' + item.remoteHostId : 'local');
+    if (!section) continue;
+    section[categoryOf(item)]++;
+  }
+  for (const room of portfolio.coreProjects) {
+    for (const project of room.instances) {
+      const section = sections.get(parseInstanceKey(project.instanceKey).machineKey);
+      const card = instanceCard(room, project, section.machine, portfolio.briefsByProject);
+      section.cards.push({ card, room });
+    }
+  }
+  return [...sections.values()].sort((a, b) => Number(b.machine.isLocal) - Number(a.machine.isLocal))
+    .map(({ machine, cards, report, approval, landable }) => {
+      if (portfolio.needle && !cards.length) return null;
+      const { id } = machine;
+      const pills = [
+        [machine.counts?.running, L('运行中', 'running')], [report, L('新汇报', 'reports')],
+        [approval, L('待批准', 'approvals')], [landable, L('待合并', 'merges')],
+      ].filter(([count]) => count);
+      const grid = h('div', { className: 'ag-hub-grid' }, cards
+        .sort(({ card: a }, { card: b }) => priority(b) - priority(a) || b.lastSec - a.lastSec)
+        .map(({ card, room }) => projectCard(card, room, L, formatAge, actions)));
+      const arrow = h('span', { 'aria-hidden': true });
+      const toggle = button([
+        arrow, h('span', { className: 'ag-machine-dot', 'aria-hidden': true }),
+        h('strong', null, machineName(machine, L)),
+        pills.length ? pills.map(([n, label]) => h('span', { className: 'ag-proj-chip' }, n + ' ' + label))
+          : h('span', { className: 'ag-proj-meta' }, L('空闲', 'Idle')),
+      ], () => {
+        if (collapsed.has(id)) collapsed.delete(id);
+        else collapsed.add(id);
+        sync();
+      }, { style: { display: 'flex', alignItems: 'center', gap: '.5rem', flexWrap: 'wrap' } });
+      function sync() {
+        const closed = collapsed.has(id);
+        arrow.textContent = closed ? '▸' : '▾';
+        setAttr(toggle, 'aria-expanded', !closed);
+        grid.hidden = closed;
+        grid.style.display = closed ? 'none' : '';
+      }
+      sync();
+      return h('section', { className: 'ag-hub-terminal-section', 'data-terminal-id': id },
+        h('header', { className: 'ag-hub-terminal-head', style: { marginBottom: '.5rem' } }, toggle), grid);
+    });
 }
 
 export function renderHubStrip(options) {
-  const { decisions, L = chinese, onAction } = options;
-  const strip = renderDecisionStrip({ ...options, onShowAll() {
-    const more = strip.querySelector('.ag-hub-more');
-    const extra = decisions.items.slice(strip.querySelectorAll('.ag-hub-dec-card').length);
-    if (!more || !extra.length) return options.onShowAll?.();
-    const expanded = more.getAttribute('aria-expanded') === 'true';
-    setAttr(more, 'aria-expanded', !expanded);
-    if (expanded) {
-      strip.querySelector('.ag-hub-overflow').remove();
-      more.textContent = '+' + extra.length + L(' 更多', ' more');
-      return;
-    }
-    more.textContent = L('收起', 'Show less');
-    strip.append(h('div', { className: 'ag-hub-overflow' }, extra.map(item =>
-      button([item.projectLabel, item.machineLabel, item.summary || item.title || item.cid].join(' · '),
-        () => onAction?.({ type: item.kind === 'landable' ? 'inspect-land' : 'jump', item })))));
-  } });
-  strip.classList.add(decisions.totalCount ? 'ag-hub-dec-grid' : 'ag-hub-dec-clear');
-  return strip;
+  return renderDecisionStrip({ ...options, expandInline: true });
 }
 
 export function renderHubPortfolio({
-  portfolio, decisions, snapshot, projectHubPrefs, routineExpanded = false, offlineExpanded = false,
-  bulkDismissed = false, L = chinese, formatAge = shortAge, actions = {},
+  portfolio, decisions = portfolio.decisions, routineExpanded = false, collapsedTerminals = new Set(),
+  activeCategory, onFilterChange,
+  bulkDismissed = false, L = chinese, formatAge = sec => shortAge(sec, L), actions = {},
 }) {
   const series = portfolio.suspectedRoutineSeries;
   const n = series.reduce((sum, entry) => sum + entry.count, 0);
@@ -346,9 +404,9 @@ export function renderHubPortfolio({
     button(L('将 ' + n + ' 条疑似巡检归入例行', 'Mark ' + n + ' possible checks as routine'),
       () => actions.onBulkMarkRoutine?.(series), { 'data-routine': 'confirm' }),
     button(L('暂不处理', 'Not now'), () => actions.onDismissBulk?.(), { 'data-routine': 'dismiss' }));
-  return h('div', { className: 'ag-hub-portfolio' }, banner,
+  return h('div', { className: 'ag-hub-portfolio' },
     renderHubStrip({
-      decisions: decisions || buildHubDecisions({ snapshot, projectHubPrefs }),
+      decisions, activeCategory, onFilterChange, formatAge,
       recentOutputs: portfolio.recentOutputs, L,
       onAction(event) {
         if (event.type !== 'open-output') return actions.onDecisionAction?.(event);
@@ -357,7 +415,6 @@ export function renderHubPortfolio({
       },
       onShowAll: actions.onShowAllDecisions,
     }),
-    h('div', { className: 'ag-hub-grid' }, portfolio.coreProjects.map(lp => projectCard(lp, L, formatAge, actions))),
-    routineStrip(portfolio.routineProjects, routineExpanded, L, actions),
-    offlineBar(portfolio, offlineExpanded, L, actions));
+    terminalSections(portfolio, decisions, collapsedTerminals, L, formatAge, actions),
+    banner, routineStrip(portfolio.routineProjects, routineExpanded, L, actions));
 }

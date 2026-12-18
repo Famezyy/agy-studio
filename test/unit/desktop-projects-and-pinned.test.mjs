@@ -5,11 +5,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { buildUserCustomJs } from '../../studio/build.mjs';
 import { waitFor } from '../helpers/wait.mjs';
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 function desktop(html, options) { const dom = new JSDOM(html, options); return { window: dom.window, doc: dom.window.document }; }
-const customJsSrc = fs.readFileSync(path.join(REPO, 'user', 'custom.js'), 'utf8');
+const { code: customJsSrc } = await buildUserCustomJs({ writeToRepo: false });
 
 test('Command Center triage and machine collapse restore the compact project list', () => {
   const { window, doc } = desktop('<button data-testid="automations-button"></button><div data-testid="conversation-list-sidebar"></div>',
@@ -31,6 +32,8 @@ test('Command Center triage and machine collapse restore the compact project lis
     doc.getElementById('ag-claude-projects-nav-btn').click();
     const view = doc.getElementById('ag-claude-projects-view');
     assert.equal(view.dataset.agProjView, 'hub');
+    assert.deepEqual([...view.querySelectorAll('[data-view]')].map(btn => btn.textContent),
+      ['Cockpit', 'Queue', 'By terminal']);
     view.querySelector('[data-view="queue"]').click();
     const chats = () => Array.from(view.querySelectorAll('[data-ag-chat-id]'), el => el.dataset.agChatId);
     assert.deepEqual(chats(), ['pending', 'running', 'unread', 'pinned', 'idle']);
@@ -61,7 +64,8 @@ test('environment dropdown replaces only native machine filters for Array, Set a
   window.TextEncoder = TextEncoder;
   const calls = [];
   const controls = {
-    locations: [{ id: 'local' }, { id: 'rc~dev', label: 'Laptop' }],
+    locations: [{ id: 'local' }, { id: 'rc~dev', label: 'Laptop', online: true },
+      { id: 'rc~old', label: 'Disconnected', online: false }],
     filterBy: ['pinned', 'env:local'],
     toggleFilter(key) { calls.push(key); },
   };
@@ -73,6 +77,8 @@ test('environment dropdown replaces only native machine filters for Array, Set a
     assert.equal(bar.dataset.magaOwn, '1');
     assert.equal(bar.querySelector('.ag-sb-env-menu').hidden, true);
     assert.equal(bar.querySelectorAll('[data-env]').length, 3);
+    assert.equal(bar.querySelector('.ag-sb-env-offline, [data-env="env:rc~old"]'), null);
+    assert.doesNotMatch(bar.textContent, /台离线|Disconnected/);
     const click = key => {
       bar.querySelector('.ag-sb-env-trigger').click();
       assert.equal(bar.querySelector('.ag-sb-env-menu').hidden, false);
@@ -172,7 +178,8 @@ test('[v2.33 New Project] clicking New project bypasses sidebar multi-item popov
 
 test('[Projects Menu & Topbar] local projects support rename and confirmed deletion, remote projects stay read-only, and collapsed sidebar applies safe topbar inset', async () => {
   const { window, doc } = desktop(`<!doctype html><body> <div id="root"> <div class="app-shell"> <aside class="bg-sidebar"> <div data-testid="project-header"></div>
-    <button data-testid="automations-button">Automations</button> </aside> <main><div id="antigravity.agentSidePanelInputBox"></div></main> </div>
+    <button data-testid="automations-button">Automations</button>
+    <button data-testid="customize-sidebar-button"></button> </aside> <main><div id="antigravity.agentSidePanelInputBox"></div></main> </div>
     </div> </body>`, { runScripts: 'outside-only', url: 'http://127.0.0.1/?project=proj-folderless', pretendToBeVisual: true });
   const state = {
     sidebarProjects: { projects: [
@@ -183,6 +190,9 @@ test('[Projects Menu & Topbar] local projects support rename and confirmed delet
     trajectorySummaries: { summaries: {}, indexes: { byProject: {} } }
   };
   window.TextEncoder = TextEncoder;
+  doc.querySelector('[data-testid="customize-sidebar-button"]').__reactFiber$ctrl = {
+    memoizedProps: { locations: [{ id: 'rc~dev', label: 'Dev', availability: 'online' }] },
+  };
   const deletedIds = []; const updatedProjects = [];
   const rawRecords = new Map([
     ['proj-uikit', { $typeName: 'exa.project_pb.Project', id: 'proj-uikit', name: '前端组件库' }],
@@ -464,6 +474,7 @@ test('[AGY 2.41.1 Sidebar Environment Bar] discovers sibling Rhe toggleFilter un
     await delay(120);
     const envBar = doc.getElementById('ag-sb-env-bar');
     assert.ok(envBar, 'mounts #ag-sb-env-bar when sibling Rhe + deep locationsProvider expose >=2 machines');
+    assert.equal(envBar.getAttribute('aria-label'), '终端筛选');
     const trigger = envBar.querySelector('.ag-sb-env-trigger');
     assert.equal(trigger.getAttribute('aria-expanded'), 'false');
     trigger.click();
