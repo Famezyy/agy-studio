@@ -70,7 +70,7 @@ test('maga-fleet agent frontmatter, tool allowlist, max_depth=1, rules <=1000B',
     ok(fm.description.length > 10, `${file}: descriptive description required`); equal(fm.subagent, true, `${file}: subagent must be true`);
     equal(fm.mainAgent, false, `${file}: mainAgent must be false`);
     if (file === 'scout.md') {
-      equal(fm.model, 'flash'); equal(fm.tools.includes('search_web'), true);
+      equal(fm.model, 'gemini-helium-low'); equal(fm.tools.includes('search_web'), true);
       for (const pattern of [/命令与读取边界/, /客观证据与来源采集/, /git diff --name-only/i,
         /严禁出具 `PASS`、`✅`、`APPROVE` 或质量裁决/, /NotificationTimeoutSeconds/i, /通知超时不会终止挂起进程/, /6144/, /3500/,
         /按问题收口/, /同一主机的多项只读检查合并为一个复合脚本/, /`Recipient` 填写原派单主会话的准确 UUID/]) match(raw, pattern);
@@ -144,7 +144,7 @@ test('maga-fleet agent frontmatter, tool allowlist, max_depth=1, rules <=1000B',
   doesNotMatch(rulesText, /Single-Agent First|max 5/i);
   const scoutDesc = fs.readFileSync(join(REPO, 'studio', 'plugin', 'maga-fleet', 'agents', 'scout.md'), 'utf8');
   const workerDesc = fs.readFileSync(join(REPO, 'studio', 'plugin', 'maga-fleet', 'agents', 'worker.md'), 'utf8');
-  match(scoutDesc, /2–6 个独立的 `flash` 探查员/);
+  match(scoutDesc, /2–6 个独立的 `gemini-helium-low` 探查员/);
   match(workerDesc, /2–6 个互不重叠的小切片/);
   match(delegateSkill, /跨轮总并发软顶 `8`/);
   doesNotMatch(delegateSkill, /at most `5` active subagents/i);

@@ -6,11 +6,11 @@ The built-in `maga-fleet` plugin splits complex work across three specialized su
 
 ## Three Specialized Subagents (`maga-fleet`)
 
-`maga-fleet` runs three single-hop (`max_depth = 1`) subagents. Read-only `scout` uses `flash` for fast exploration and mechanical provenance collection, while `worker` and `runner` inherit your active model (`inherit`):
+`maga-fleet` runs three single-hop (`max_depth = 1`) subagents. Read-only `scout` uses `gemini-helium-low` for fast exploration and mechanical provenance collection, while `worker` and `runner` inherit your active model (`inherit`):
 
 | Subagent | Default Model | Concurrency | Role & Boundaries |
 | :--- | :--- | :--- | :--- |
-| `scout` | `flash` | Up to 5 | Read-only codebase, log, web, and read-only SSH exploration, plus mechanical provenance gathering (`git diff --name-only`, `run_id` excerpts, unverified acceptance-criteria gaps); returns concise `<= 150`-word `file:line` receipts without issuing quality verdicts. |
+| `scout` | `gemini-helium-low` | Up to 5 | Read-only codebase, log, web, and read-only SSH exploration, plus mechanical provenance gathering (`git diff --name-only`, `run_id` excerpts, unverified acceptance-criteria gaps); returns concise `<= 150`-word `file:line` receipts without issuing quality verdicts. |
 | `worker` | `inherit` | 3 soft (5 disjoint) | Bounded implementation edits inside a linked worktree on strictly disjoint `Owned files`; runs targeted unit tests only (never `git` writes or repo-wide builds). |
 | `runner` | `inherit` | 1–2 loops | Runs iterative build, test, or environment fix loops (`<= 6` tries) and reports passing commands, diffs, and discovered environment facts. |
 
@@ -21,7 +21,7 @@ Active subagents appear live in the bottom-bar capsule and clear automatically o
 When running with Antigravity's Orchestrator mode (pair a flagship Planner such as `Gemini 4 Neon (XHigh)` with a capable Executor such as `Gemini 4 Neon (High)`):
 
 - **Enable at step 0**: Select Orchestrator before sending the first message in a new conversation; switching mid-conversation is ignored by the host.
-- **Planning phase**: Dispatch only `scout` (fixed `flash`, read-only) for multi-file codebase, log, or documentation lookups — never spawn `inherit` roles (`worker` or `runner`) while planning.
+- **Planning phase**: Dispatch only `scout` (fixed `gemini-helium-low`, read-only) for multi-file codebase, log, or documentation lookups — never spawn `inherit` roles (`worker` or `runner`) while planning.
 - **Execution phase**: `worker` and `runner` inherit the active Executor tier directly with no nested plan-mode wrapper.
 - **Quality & sign-off**: Combine `runner` test/environment evidence, `scout` mechanical provenance facts (no verdicts), cross-family review (`codex_review` or `review-opus`), and optional **Orchestrator Planner Review** (explicit hand-back checkpoint in high-stakes plans so the warm-cached Planner checks results and replies directly).
 

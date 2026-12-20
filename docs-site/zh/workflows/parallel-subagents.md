@@ -6,11 +6,11 @@
 
 ## 三类专职子代理（`maga-fleet`）
 
-`maga-fleet` 内置 3 个单层（`max_depth = 1`）子代理。只读角色 `scout` 固定使用 `flash` 提速并承担机械取证，`worker` 与 `runner` 继承当前主会话 / 执行模型（`inherit`）：
+`maga-fleet` 内置 3 个单层（`max_depth = 1`）子代理。只读角色 `scout` 固定使用 `gemini-helium-low` 提速并承担机械取证，`worker` 与 `runner` 继承当前主会话 / 执行模型（`inherit`）：
 
 | 子代理 | 默认模型 | 并发上限 | 职责与边界 |
 | :--- | :--- | :--- | :--- |
-| `scout` | `flash` | 最多 5 路 | 只读源码、日志、联网与只读 SSH 调研，以及机械只读取证（`git diff --name-only`、`run_id` 日志摘录、未实测验收项缺口）；仅回报精确 `file:line` 与事实路径，绝不给出质量裁定。 |
+| `scout` | `gemini-helium-low` | 最多 5 路 | 只读源码、日志、联网与只读 SSH 调研，以及机械只读取证（`git diff --name-only`、`run_id` 日志摘录、未实测验收项缺口）；仅回报精确 `file:line` 与事实路径，绝不给出质量裁定。 |
 | `worker` | `inherit` | 建议 3 路（无重叠可 5 路） | 在独立 worktree 内按互不重叠的 `Owned files` 改码，仅跑对应单测，不执行 `git` 写操作或全量构建。 |
 | `runner` | `inherit` | 1–2 路 | 负责构建、测试或环境问题的多轮运行修复（`<= 6` 轮），回报通过的命令、改动与环境事实。 |
 
@@ -21,7 +21,7 @@
 开启 Antigravity 的 Orchestrator 模式（例如旗舰规划模型 `Gemini 4 Neon (XHigh)` 搭配高效执行模型 `Gemini 4 Neon (High)`）时：
 
 - **第 0 步开启**：在新对话发出首条消息前就选好 Orchestrator；会话中途再切换会被宿主忽略。
-- **规划阶段**：只派发 `scout`（固定 `flash` 只读）做跨文件调研、查日志与翻文档，规划阶段绝不派发 `inherit` 角色（`worker` / `runner`）。
+- **规划阶段**：只派发 `scout`（固定 `gemini-helium-low` 只读）做跨文件调研、查日志与翻文档，规划阶段绝不派发 `inherit` 角色（`worker` / `runner`）。
 - **执行阶段**：`worker` 与 `runner` 直接继承当前执行档位模型，不套娃触发嵌套规划层。
 - **质量把关与终审**：由 `runner` 提供实测与环境证据、`scout` 做机械只读取证（不下结论），配合跨模型复核（`codex_review` / `review-opus`），高风险方案还可由规划器显式写入回交检查点，让热缓存的规划模型直接复核并回复。
 

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.8.7] - 2026-12-20
+
+Patch release switching the `maga-fleet` read-only `scout` subagent default model from the host `flash` alias to `gemini-helium-low`.
+
+### Changed
+- **[plugins] Switch `maga-fleet` `scout` subagent model to `gemini-helium-low` (`studio/plugin/maga-fleet/{agents/scout.md,rules/AGENTS.md,skills/maga-delegate/SKILL.md}`, `docs-site/{,zh/}workflows/parallel-subagents.md`, `test/integration/maga-fleet.test.mjs`)**: Replaced `model: flash` with `model: gemini-helium-low` in `scout.md` so read-only scout fan-out routes to Gemini Helium (Low) instead of the host's legacy Hydrogen/Flash alias, and aligned plugin rules, delegation skill docs, EN/ZH documentation, and integration assertions.
+
 ## [2.8.6] - 2026-12-20
 
 UI polish release making the right **Overview** panel's model quota display more compact by grouping 5-hour and weekly quota rows together inside a single card per model pool (Gemini / Claude).
