@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.8.8] - 2026-12-20
+
+Hotfix release restoring `model: flash` on the `maga-fleet` `scout` subagent after verifying that Antigravity's agent YAML schema only accepts built-in tier aliases (`flash` / `pro` / `inherit`) and rejects concrete model IDs.
+
+### Fixed
+- **[plugins] Restore `model: flash` in `maga-fleet` `scout` subagent (`studio/plugin/maga-fleet/{agents/scout.md,rules/AGENTS.md,skills/maga-delegate/SKILL.md}`, `docs-site/{,zh/}workflows/parallel-subagents.md`, `test/integration/maga-fleet.test.mjs`)**: Reverted `scout.md` from `gemini-helium-low` back to `model: flash` so Antigravity loads and registers the `scout` subagent cleanly without burning main/planner quota.
+
 ## [2.8.7] - 2026-12-20
 
 Patch release switching the `maga-fleet` read-only `scout` subagent default model from the host `flash` alias to `gemini-helium-low`.

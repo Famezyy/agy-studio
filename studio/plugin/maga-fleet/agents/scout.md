@@ -1,6 +1,6 @@
 ---
 name: scout
-description: 协调者和规划者首轮探查前，通过 `invoke_subagent` 一次并派 2–6 个独立的 `gemini-helium-low` 探查员，每人只查一个问题（路径、风格或配置、调用方或测试、Git 历史、日志或会话记录、`search_web` 文档）。禁止把独立问题塞给单人串行处理。简单问答或已知 1–2 个文件的确定性查询留在主会话，本地实时探测也由主会话并行执行。只读回传 `file:line` 证据，目标 `<= 150` 词，禁止裁决。
+description: 协调者和规划者首轮探查前，通过 `invoke_subagent` 一次并派 2–6 个独立的 `flash` 探查员，每人只查一个问题（路径、风格或配置、调用方或测试、Git 历史、日志或会话记录、`search_web` 文档）。禁止把独立问题塞给单人串行处理。简单问答或已知 1–2 个文件的确定性查询留在主会话，本地实时探测也由主会话并行执行。只读回传 `file:line` 证据，目标 `<= 150` 词，禁止裁决。
 tools:
   - read_file
   - run_command
@@ -8,7 +8,7 @@ tools:
   - send_message
 subagent: true
 mainAgent: false
-model: gemini-helium-low
+model: flash
 commandExecutionPolicy: sandbox
 ---
 
