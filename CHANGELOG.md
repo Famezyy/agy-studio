@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.8.6] - 2026-12-20
+
+UI polish release making the right **Overview** panel's model quota display more compact by grouping 5-hour and weekly quota rows together inside a single card per model pool (Gemini / Claude).
+
+### Changed
+- **[desktop] Compact grouped model quota cards in Overview (`desktop/modules/overview-panel.mjs`, `studio/styles/overview-panel.css`, `test/unit/desktop-overview-and-quota.test.mjs`)**: Grouped each model pool's 5-hour and weekly quota windows into a single `.ag-ov-quota-box` card with a shared model header, inline status dot / window tag / reset label / percentage rows, sleeker 20-segment bars and elapsed-time cursors, and removed the redundant `.ag-ov-pool-sep` divider.
+
 ## [2.8.5] - 2026-12-20
 
 Patch release fixing checkmark alignment, hover highlight, and checked/unchecked text color parity for **Environment** (`工作环境`) and **Context** (`上下文`) inside the Overview **Customize Sections** (`自定义显示模块`) popover.

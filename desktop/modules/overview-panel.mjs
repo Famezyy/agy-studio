@@ -523,9 +523,11 @@ export function createOverviewPanelModule(rt, metricsQuota) {
             col: ovQuotaUsedColor(view.usedRaw, grp), resetTxt: formatResetLabel(b, view.usedRaw),
           };
         };
-        const renderQuotaBoxes = (grp) => {
+        const renderQuotaGroupBox = (grp) => {
           const gShort = localizeGroupShortName(grp.displayName);
-          return sortBuckets(grp.buckets).map((b) => {
+          const buckets = sortBuckets(grp.buckets);
+          if (buckets.length === 0) return null;
+          const rows = buckets.map((b) => {
             const v = bucketView(grp, b);
             const litCount = v.barRaw <= 0 ? 0 : Math.min(20, Math.max(1, Math.round(v.barRaw / 5)));
             const segs = Array.from({ length: 20 }, (_, i) => kh('span', { className: 'ag-ov-seg', style: { background: i < litCount ? v.col : 'var(--ag-ov-track)' } }));
@@ -535,15 +537,21 @@ export function createOverviewPanelModule(rt, metricsQuota) {
                   kh('div', { className: 'ag-ov-time-fill', style: { width: `${elapsedPct}%` } }),
                   kh('span', { className: 'ag-ov-time-cursor', style: { left: `${elapsedPct}%` } }))
               : null;
-            return kh('div', { className: 'ag-ov-quota-box', title: v.tipBase },
-              classDiv(kh, 'ag-ov-kv-row', null,
-                classSpan(kh, UI_AG_OV_ROW_LEFT, null, kh('i', { className: 'ag-ov-qdot', style: { background: v.col } }), classSpan(kh, 'ag-ov-qtitle', null, `${gShort} · ${v.winTag}`)),
+            const rowTip = v.resetTxt ? `${v.tipBase} · ${v.resetTxt}` : v.tipBase;
+            return kh('div', { className: 'ag-ov-quota-row', title: rowTip },
+              classDiv(kh, 'ag-ov-kv-row ag-ov-qrow-hdr', null,
+                classSpan(kh, UI_AG_OV_ROW_LEFT, null,
+                  kh('i', { className: 'ag-ov-qdot', style: { background: v.col } }),
+                  classSpan(kh, 'ag-ov-qwin', null, v.winTag),
+                  v.resetTxt && classSpan(kh, 'ag-ov-reset-txt ag-ov-trunc', null, v.resetTxt)),
                 classSpan(kh, 'ag-ov-qpct', null, v.pctLabel)),
-              classDiv(kh, 'ag-ov-seg-bar', null, segs), cursorEl,
-              v.resetTxt && classDiv(kh, 'ag-ov-reset-txt', null, v.resetTxt));
+              classDiv(kh, 'ag-ov-seg-bar', null, segs), cursorEl);
           });
+          return kh('div', { className: 'ag-ov-quota-box' },
+            classDiv(kh, 'ag-ov-qgroup-hdr', null, classSpan(kh, 'ag-ov-qtitle', null, gShort)),
+            classDiv(kh, 'ag-ov-quota-rows', null, rows));
         };
-        const primaryNodes = featuredIndices.flatMap((idx, pos) => [pos > 0 && classDiv(kh, 'ag-ov-pool-sep', null), ...renderQuotaBoxes(groups[idx])]);
+        const primaryNodes = featuredIndices.map((idx) => renderQuotaGroupBox(groups[idx])).filter(Boolean);
         const otherRows = [];
         groups.forEach((g, idx) => {
           if (featuredSet.has(idx)) return;
