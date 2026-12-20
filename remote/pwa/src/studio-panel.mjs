@@ -156,19 +156,20 @@ export function renderResumeBanner(container, { resumeState, canWrite = false, o
   );
 }
 
-export function resolveConcreteReviewModel(rawModel, prop = null) {
+export function resolveConcreteReviewModel(rawModel, prop = null, splitCodeReviewer = 'codex') {
   const norm = String(rawModel || '').trim().toLowerCase();
-  if (norm === 'codex' || norm === 'carbon') return norm;
+  if (norm === 'codex' || norm === 'glm' || norm === 'carbon') return norm;
   if (norm !== 'split') return 'opus';
   if (prop?.codexEscalationRequired === true || Number(prop?.consecutiveCodexRevises) >= 2) return 'opus';
   const kind = String(prop?.kind || prop?.trigger || 'review').trim().toLowerCase();
   if (SPLIT_OPUS_KINDS.has(kind)) return 'opus';
   if (prop?.authorOverride === 'codex_authored') return 'carbon';
   const propModel = String(prop?.reviewerModel || prop?.effectiveModel || '').trim().toLowerCase();
-  if (propModel === 'codex' || propModel === 'carbon' || propModel === 'opus') return propModel;
+  if (propModel === 'codex' || propModel === 'glm' || propModel === 'carbon' || propModel === 'opus') return propModel;
   const subtype = String(prop?.auditSubtype || '').trim().toLowerCase();
+  const splitCode = String(splitCodeReviewer || '').trim().toLowerCase() === 'glm' ? 'glm' : 'codex';
   if (SPLIT_CODEX_KINDS.has(kind) || ((kind === 'review' || kind === 'stop' || !kind) && SPLIT_CODEX_SUBTYPES.has(subtype))) {
-    return prop?.codexAuthored === true ? 'carbon' : 'codex';
+    return prop?.codexAuthored === true ? 'carbon' : splitCode;
   }
   return 'opus';
 }
@@ -179,6 +180,9 @@ export function buildOpusReviewPrompt(prop, reviewerModel = 'opus') {
   const reason = formatOpusReason(prop?.reason || prop?.summary || '');
   if (effectiveModel === 'codex') {
     return `请调用 maga-codex 的只读 MCP 工具 codex_review（不要调用 swarm），针对当前检查点 [${kind}]：${reason}，检查变更风险、边界问题与回归隐患，给出明确 Verdict 与可落地的修复建议。`;
+  }
+  if (effectiveModel === 'glm') {
+    return `请调用 maga-opus-gate 的只读 MCP 工具 glm_review（不要调用 swarm），针对当前检查点 [${kind}]：${reason}，检查变更风险、边界问题与回归隐患，给出明确 Verdict 与可落地的修复建议。`;
   }
   const target = effectiveModel === 'carbon' ? 'Carbon High（review-carbon / gemini-4-carbon-high）' : 'Opus High（claude-opus-5-5-high）';
   return `请加载 opus-gate 技能，直接发起一次只读 ${target}审查（<= 3 轮批量读/核验 + 1 轮 post_message，禁止执行 npm test / node --test 或写入文件；中间 REVISE/HOLD 保持 waiting 复用不 kill，不要走配额门禁），针对当前检查点 [${kind}]：${reason}，检查变更风险、边界问题与回归隐患，给出明确 Verdict 和可落地的修复建议。`;
@@ -196,8 +200,12 @@ export function renderOpusGateBanner(container, { opusGate, canWrite = false, on
   setHidden(container, false);
 
   const cfgRaw = String(studioPrefs?.opusGateModel || reviewerModel || 'opus').trim().toLowerCase();
-  const selectedModel = resolveConcreteReviewModel(cfgRaw === 'codex' || cfgRaw === 'split' ? cfgRaw : 'opus', prop);
-  const labelOf = (m) => (m === 'codex' ? 'Codex' : m === 'carbon' ? 'Carbon High' : 'Opus High');
+  const selectedModel = resolveConcreteReviewModel(
+    cfgRaw === 'codex' || cfgRaw === 'glm' || cfgRaw === 'split' ? cfgRaw : 'opus',
+    prop,
+    studioPrefs?.opusGateSplitCodeReviewer
+  );
+  const labelOf = (m) => (m === 'codex' ? 'Codex' : m === 'glm' ? 'OpenAI 类模型' : m === 'carbon' ? 'Carbon High' : 'Opus High');
   const primaryLabel = labelOf(selectedModel);
   const blockCodexAlt = selectedModel === 'carbon' || prop?.authorOverride === 'codex_authored' || prop?.codexAuthored === true;
   const altModel = selectedModel === 'opus' ? (blockCodexAlt ? '' : 'codex') : 'opus';

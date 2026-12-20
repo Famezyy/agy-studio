@@ -154,7 +154,8 @@ test('maga-fleet agent frontmatter, tool allowlist, max_depth=1, rules <=1000B',
   const edits = ['edit_file', 'write_file', 'write_to_file', 'replace_file_content', 'multi_replace_file_content'];
   deepEqual(gate.PreToolUse[0].matcher.split('|'), [...edits, 'run_command', 'exit_plan_mode', 'swarm', 'invoke_subagent', 'send_message']);
   deepEqual(gate.PostToolUse[0].matcher.split('|'), [...edits, 'swarm', 'post_message', 'call_mcp_tool',
-    'mcp_maga-codex_maga-codex_codex_review', 'mcp_maga-codex_maga-codex_codex_exec', 'mcp_maga-codex_maga-codex_codex_resume']);
+    'mcp_maga-codex_maga-codex_codex_review', 'mcp_maga-codex_maga-codex_codex_exec', 'mcp_maga-codex_maga-codex_codex_resume',
+    'mcp_maga-opus-gate_maga-opus-gate_glm_review']);
 });
 
 test('fleet-service syncs all maga-fleet files atomically, prunes stale files & removes cleanly', async () => {

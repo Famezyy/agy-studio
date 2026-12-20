@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.8.2] - 2026-12-20
+
+Feature release adding an **OpenAI-compatible API reviewer** to the Cross-Review Gate (`maga-opus-gate`), usable both as a standalone reviewer and as the non-UI code reviewer inside **Route automatically (`split`)**, with local-only `0600` API key storage and built-in connectivity testing.
+
+### Added
+- **[cross] OpenAI-compatible Cross-Review Gate reviewer (`core/daemon/services/glm-review-service.mjs`, `studio/plugin/maga-opus-gate/{mcp_config.json,mcp/glm-review-mcp-server.mjs}`, `desktop/modules/settings/{views-autonomy,form-state,events,nav-registry,ui-primitives}.mjs`, `desktop/modules/{opus-gate-pill,autonomy/viewmodel,studio-settings}.mjs`, `remote/pwa/src/studio-panel.mjs`, `test/unit/glm-review.test.mjs`)**: Added a read-only `glm_review` MCP server inside `maga-opus-gate` supporting any OpenAI-compatible Chat Completions endpoint (configurable Base URL, model name, and API key, pre-filled with Zhipu GLM defaults), persisted locally in `STATE_DIR/glm-review-config.json` (`0600`, excluded from config exports, masked over RPC, and cleared from DOM drafts on view exit); added **`OpenAI-compatible` (`OpenAI 类模型`)** to both the Reviewer selector (`opusGateModel`) and the `split` non-UI code reviewer selector (`opusGateSplitCodeReviewer`), plus inline Save & Test Connection controls in Settings -> Workflow & Automation.
+
 ## [2.8.1] - 2026-12-20
 
 Maintenance release pointing self-update, installation scripts, and documentation links to `Famezyy/agy-studio`, and migrating Hydrogen model references and standalone defaults to `Gemini Helium`.

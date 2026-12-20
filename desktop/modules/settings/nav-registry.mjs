@@ -111,7 +111,7 @@ const VIEW_LOADERS = Object.freeze({
   models: Object.freeze(['codex']),
   'models-catalog': Object.freeze([]),
   'models-codex': Object.freeze(['codex']),
-  automation: Object.freeze([]),
+  automation: Object.freeze(['glm']),
   rules: Object.freeze(['git']),
   'rules-git-repos': Object.freeze(['git']),
   appearance: Object.freeze([]),

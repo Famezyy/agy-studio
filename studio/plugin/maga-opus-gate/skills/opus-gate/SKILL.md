@@ -1,11 +1,11 @@
 ---
 name: opus-gate
-description: 审查计划、UI、调试过程和代码，由 Claude Opus、Gemini 4 Carbon 或只读 Codex CLI 按检查点分工。
+description: 审查计划、UI、调试过程和代码，由 Claude Opus、Gemini 4 Carbon、只读 Codex CLI 或 OpenAI 类模型 API 按检查点分工。
 ---
 
 # AGY Studio 托管插件套件 · 审查门禁（`opus-gate`）
 
-`opusGateModel` 可选 `opus`、`codex` 或 `split`。默认 `opus` 通过 `swarm` 使用 `Claude Opus 5.5 (High)`。`codex` 使用 `maga-codex` 的只读 MCP 工具 `codex_review`。`split` 逐检查点选择审查者，Carbon 仅通过此模式参与。
+`opusGateModel` 可选 `opus`、`codex`、`glm` 或 `split`。默认 `opus` 通过 `swarm` 使用 `Claude Opus 5.5 (High)`。`codex` 使用 `maga-codex` 的只读 MCP 工具 `codex_review`。`glm` 使用 `maga-opus-gate` 内置的只读 MCP 工具 `glm_review`（需在设置中配置 API Key 与接口地址）。`split` 逐检查点选择审查者，Carbon 仅通过此模式参与。
 
 ## `split` 路由
 
@@ -14,9 +14,9 @@ description: 审查计划、UI、调试过程和代码，由 Claude Opus、Gemin
 1. 僵局优先交 `review-opus` 仲裁，含 Codex 编写或双轨混合的差异。自动与人工升级条件见下节。显式 `overrideModel: "opus"` 也走此路由。
 2. `plan`、`architect`、`brainstorm`、`ui-review` 和纯 UI 的 `risk` 交 `review-opus`。
 3. 对 Codex 编写的代码或已合入此类代码的双轨混合差异，`risk`、`debug`、`diff`、`release`、`code_audit` 通过 `swarm` 派独立只读的 `review-carbon`（`gemini-4-carbon-high`，Gemini 4 Carbon High）作唯一权威审查者，防止并行审查争抢基线。`review` 或 `stop` 的审计子类型为 `diff`、`release`、`code_audit`、`risk` 时同样适用。
-4. 其余代码差异交 `codex_review`。无代码审计子类型的通用 `review` 和 `stop` 交 `review-opus`。
+4. 其余代码差异交 `codex_review`（或当 `opusGateSplitCodeReviewer === 'glm'` 时交 `glm_review`）。无代码审计子类型的通用 `review` 和 `stop` 交 `review-opus`。
 
-先确定审查者，再检查主模型。Gemini Neon 和 Carbon 协调者都可派 `review-carbon`。Opus 主会话跳过 Opus 和 Carbon 检查点，仍可接受 Codex 审查。
+先确定审查者，再检查主模型。Gemini Neon 和 Carbon 协调者都可派 `review-carbon`。Opus 主会话跳过 Opus 和 Carbon 检查点，仍可接受 Codex 或 OpenAI 类模型审查。
 
 ## 升级与收敛
 
@@ -27,11 +27,11 @@ description: 审查计划、UI、调试过程和代码，由 Claude Opus、Gemin
 
 ## 派发原则
 
-**禁止审查前配额预检，严禁 Opus、Carbon、Codex 自动互替。** 运行时遇配额耗尽或模型错误，直接向用户报告。
+**禁止审查前配额预检，严禁 Opus、Carbon、Codex 与 OpenAI 类模型自动互替。** 运行时遇配额耗尽、未配置 API Key 或模型错误，直接向用户报告。
 
 - 用户明确要求审查或检查点时跳过 Step 0。要求与 Opus 讨论时，新开常规 Gemini 会话并通过 `swarm` 召 `review-opus`。严禁用 `CreateConversation` 创建 `claude-opus-*` 顶层会话。
-- Opus 审查使用 `review-opus` 和 `claude-opus-5-5-high`。若 `opusGateModel === 'codex'`、预检返回 `reviewerModel: "codex"` 或 `dispatchTool: "codex_review"`，或用户点名 Codex，直接调 `codex_review`，无需 `swarm`。
-- `codex_review` 因缺少可执行文件、中继仓库未获准、超时或结构错误而失败时，门禁保持未通过。严禁静默放行，可重跑或手动请求 `review-opus`。
+- Opus 审查使用 `review-opus` 和 `claude-opus-5-5-high`。若 `opusGateModel === 'codex'`、预检返回 `reviewerModel: "codex"` 或 `dispatchTool: "codex_review"`，或用户点名 Codex，直接调 `codex_review`，无需 `swarm`。若 `opusGateModel === 'glm'` 或预检返回 `dispatchTool: "glm_review"`，直接调 `glm_review`，无需 `swarm`。
+- `codex_review` 或 `glm_review` 因缺少配置/可执行文件、超时或结构错误而失败时，门禁保持未通过。严禁静默放行，可修复配置后重跑或手动请求 `review-opus`。
 
 ## Step 0 预检与执行
 
@@ -47,7 +47,7 @@ node ~/.gemini/config/plugins/maga-opus-gate/hooks/gate-check.mjs --preflight --
 
 - `"skip"` 禁止调用 `swarm`，静默继续。
 - `"propose"` 禁止调用 `swarm`，回复末尾用一行告知用户审查建议已排入底栏 `✦ 请求审查` 胶囊，等待确认。
-- `"run_swarm"` 按 `recommendedModelId` 和 `workerName` 执行下列三步。若 `dispatchTool === "codex_review"`，直接调用对应工具。
+- `"run_swarm"` 按 `recommendedModelId` 和 `workerName` 执行下列三步。若 `dispatchTool === "codex_review"` 或 `"glm_review"`，直接调用对应 MCP 工具。
 
 1. **按选定模型新建或复用一个审查者**
    - 禁止添加 `narrator` 或 `monitor`。固定配对 `review-opus` 与 `model: "claude-opus-5-5-high"`、`review-carbon` 与 `model: "gemini-4-carbon-high"`，本轮审查保持配对。

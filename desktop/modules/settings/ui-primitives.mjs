@@ -13,9 +13,14 @@ import { createChevRightIcon, createOrchMiniIcon } from './constants.mjs';
 const ATTR_ARIA_DESCRIBEDBY = 'aria-describedby';
 
 export const SHARED_3D_TAIL = [['nebula', '星云充能', 'Nebula'], ['beam', '流光边界', 'Border beam'], ['orb', '液态流珠', 'Liquid orb']];
-export const pickReviewModel = (p) => (p?.opusGateModel === 'codex' ? 'codex' : p?.opusGateModel === 'split' ? 'split' : 'opus');
+export const pickReviewModel = (p) => (
+  p?.opusGateModel === 'codex' ? 'codex'
+  : p?.opusGateModel === 'glm' ? 'glm'
+  : p?.opusGateModel === 'split' ? 'split'
+  : 'opus'
+);
 
-const A11Y_ATTRS = ['data-ms-codex-input', 'data-ms-remote-input', ATTR_MS_HOST];
+const A11Y_ATTRS = ['data-ms-codex-input', 'data-ms-glm-input', 'data-ms-remote-input', ATTR_MS_HOST];
 const CTRL_SEL = 'input:not([type="hidden"]), select, textarea';
 const divEl = (doc, className, ...children) => classDiv(h, className, doc, ...children);
 const spanEl = (doc, className, ...children) => classSpan(h, className, doc, ...children);

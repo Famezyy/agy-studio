@@ -21,7 +21,7 @@ import {
 import { createStudioSidebarEntry } from './settings/sidebar-entry.mjs';
 import {
   bindSettingsRootEvents, clearSensitiveSettingsDrafts, loadAppearancePresetsIfNeeded,
-  loadCodexStatusIfNeeded, loadGitWorkflowStatusIfNeeded, loadRemoteControlStatusIfNeeded, loadStudioVersionInfoIfNeeded,
+  loadCodexStatusIfNeeded, loadGitWorkflowStatusIfNeeded, loadGlmConfigIfNeeded, loadRemoteControlStatusIfNeeded, loadStudioVersionInfoIfNeeded,
   stopUpdateStatusPolling,
 } from './settings/events.mjs';
 import { createFxPreviewController } from './settings/preview.mjs';
@@ -64,7 +64,7 @@ export function createStudioSettingsRuntime({
   const state = {
     reviewGuardrailsOpen: false, resetArmed: false, updateArmed: false, updateVersionInfo: null, updateCheck: null, updateJob: null, fxPreviewModel: 'Gemini 4 Neon', fxPreviewActiveModel: 'Gemini 4 Neon',
     fxPreviewSelectedByModel: buildDefaultPreviewSelectionMap(studioPrefs?.get?.()?.defaultTierByFamily),
-    fxPreviewOrchOn: true, gitWorkflowStatus: null, gitWorkflowLoading: false, codexStatus: null, codexLoading: false,
+    fxPreviewOrchOn: true, gitWorkflowStatus: null, gitWorkflowLoading: false, codexStatus: null, codexLoading: false, glmConfig: null, glmLoading: false,
     remoteStatus: null, remoteLoading: false, remotePairing: null, remoteDiagnostics: null, remoteDraft: null, remotePairRole: 'observe', remotePairTtl: 120,
   };
 
@@ -137,7 +137,7 @@ export function createStudioSettingsRuntime({
     if (mode === 'page' && canonical === 'l1') canonical = 'chat';
     const host = hosts[mode];
     const prev = currentView(mode).view;
-    if (prev !== canonical && (prev === 'models-codex' || prev === 'remote')) clearTransientCredentials();
+    if (prev !== canonical && (prev === 'models-codex' || prev === 'remote' || prev === 'automation')) clearTransientCredentials();
     host.stack = [{ view: canonical }];
     host.navDir = '';
     state.resetArmed = state.updateArmed = false;
@@ -155,7 +155,7 @@ export function createStudioSettingsRuntime({
     }
     const host = hosts[mode];
     const prev = currentView(mode).view;
-    if (prev !== canonical && (prev === 'models-codex' || prev === 'remote')) clearTransientCredentials();
+    if (prev !== canonical && (prev === 'models-codex' || prev === 'remote' || prev === 'automation')) clearTransientCredentials();
     host.navDir = 'forward';
     state.resetArmed = state.updateArmed = false;
     const entry = meta ? { view: canonical, meta } : { view: canonical };
@@ -175,7 +175,7 @@ export function createStudioSettingsRuntime({
     state.resetArmed = state.updateArmed = false;
     const popped = host.stack.pop();
     const poppedView = resolveCanonicalView(popped?.view, mode === 'page' ? 'chat' : 'l1');
-    if (prev === 'models-codex' || prev === 'remote' || poppedView === 'models-codex' || poppedView === 'remote') clearTransientCredentials();
+    if (prev === 'models-codex' || prev === 'remote' || prev === 'automation' || poppedView === 'models-codex' || poppedView === 'remote' || poppedView === 'automation') clearTransientCredentials();
     renderHost(mode, false);
     return true;
   }
@@ -401,6 +401,7 @@ export function createStudioSettingsRuntime({
     if (loaders.has('remote')) loadRemoteControlStatusIfNeeded(state, cur.view === 'l1' ? 'l1' : 'remote', onLoaded);
     if (loaders.has('update')) loadStudioVersionInfoIfNeeded(state, 'l1', onLoaded);
     if (loaders.has('codex')) loadCodexStatusIfNeeded(state, cur.view, onLoaded);
+    if (loaders.has('glm')) loadGlmConfigIfNeeded(state, cur.view, onLoaded);
     if (loaders.has('appearance')) loadAppearancePresetsIfNeeded(state, cur.view, appearance, onLoaded);
     const baseMeta = getViewMeta(cur.view, L);
     const meta = { title: cur.meta?.title || baseMeta.title, parent: buildBreadcrumbTrail(host.stack, L) };

@@ -207,6 +207,24 @@ export function evaluate(event, ctx) {
       return null;
     }
 
+    if (/(?:^|[_:/.-])glm_review$/i.test(mcpName)) {
+      if (opusReviewEnabled) {
+        const rawOut = String(payload?.toolResult?.output || payload?.toolResult?.content || '').trim();
+        let parsedOut = null;
+        try { parsedOut = JSON.parse(rawOut); } catch {}
+        const approved = Boolean(parsedOut?.ok === true && String(parsedOut?.verdict || '').toUpperCase() === 'APPROVE');
+        if (approved) {
+          conv.activeReviewWorker = '';
+          const effectiveGitRoot = resolveEffectiveGitRoot(conv.touchedAbsFiles, payload.cwd || '');
+          const git = opts.gitSummary || (effectiveGitRoot ? inspectGitSummary(effectiveGitRoot, { includeBranchDiff: true }) : null);
+          if (git && !git.gitRoot && effectiveGitRoot) git.gitRoot = effectiveGitRoot;
+          const attr = git ? computeAttribution(conv, git, { injectedSummary: Boolean(opts.gitSummary) }) : null;
+          applyAuditBaselineSnapshot(conv, convFile, touchLogFile, pluginDataDir, proposalsDir, cid, effectiveGitRoot, git, attr);
+        } else if (hadLog) persist();
+      } else return finish();
+      return null;
+    }
+
     if (isCodexWriteDelegationTool(mcpName)) {
       const absFiles = extractCodexExecTouchedAbsFiles(payload);
       if (absFiles.length > 0) {
@@ -406,7 +424,9 @@ export function evaluate(event, ctx) {
       const dispatchText =
         quotaPolicy.reviewerModel === 'codex'
           ? `Invoke the read-only \`codex_review\` MCP tool from \`maga-codex\` (not \`swarm\`) and report Verdict (APPROVE/REVISE/HOLD) and P0/P1/P2 findings.${focusClause} \`code_review\` defaults to resumable \`ephemeral: false\` — reuse the Turn-1 \`session_id\` on R2+ for Scope Lock, and keep P2s in backlog without mid-loop refactors. If \`codex_review\` fails (missing binary, relay allowlist block, timeout, or schema error), treat the gate as NOT passed (fail-closed — never silently approve; rerun or invoke \`review-opus\` manually). Escalate to warm \`review-opus\` (concise verified \`file:line\` delta only) on \`HOLD\`, \`codex_resume_budget_exceeded\`, \`>= 2\` consecutive \`REVISE\` verdicts, or architectural P0 disputes.`
-          : `Load the \`opus-gate\` skill and invoke \`swarm\` with one read-only ${quotaPolicy.label} worker \`${quotaPolicy.workerName}\` (\`model: "${quotaPolicy.recommendedModelId}"\`). Omit fork to keep context compact. ` +
+          : quotaPolicy.reviewerModel === 'glm'
+            ? `Invoke the read-only \`glm_review\` MCP tool from \`maga-opus-gate\` (not \`swarm\`) with concise goal, diff (or cwd), and kind=\`${kind}\`, then report Verdict (APPROVE/REVISE/HOLD) and P0/P1/P2 findings.${focusClause} If \`glm_review\` fails (missing API key, auth error, timeout, or HTTP error), treat the gate as NOT passed (fail-closed — report the error directly to the user).`
+            : `Load the \`opus-gate\` skill and invoke \`swarm\` with one read-only ${quotaPolicy.label} worker \`${quotaPolicy.workerName}\` (\`model: "${quotaPolicy.recommendedModelId}"\`). Omit fork to keep context compact. ` +
             `Cap exploration to <= 3 batched read/verify turns + 1 \`post_message\` turn (forbid \`npm test\`, \`node --test\`, \`/tmp\` probes, or file writes — coordinator supplies test evidence). ` +
             `Instruct it to post \`@coordinator [done]\` with Verdict (APPROVE/REVISE/HOLD) and P0/P1/P2 findings.${focusClause} ` +
             `Keep \`${quotaPolicy.workerName}\` alive in \`waiting\` state across \`REVISE\`/\`HOLD\` or mid-task checkpoints (never \`kill\` on \`HOLD\`/\`REVISE\`; \`kill\` does NOT approve — only run \`--clear --verdict APPROVE\` after genuine approval).`;

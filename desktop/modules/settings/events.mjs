@@ -2,8 +2,9 @@
  * Delegated DOM Click & Change Event Wiring for AGY Studio Unified Settings Root.
  */
 import {
-  SEL_MS_CODEX_INPUT_API_KEY, loadAppearancePresetsIfNeeded, loadGitWorkflowStatusIfNeeded,
+  SEL_MS_CODEX_INPUT_API_KEY, SEL_MS_GLM_INPUT_API_KEY, loadAppearancePresetsIfNeeded, loadGitWorkflowStatusIfNeeded,
   buildCodexFormDraft, ensureCodexForm, captureCodexFormInputs, restoreCodexApiKey,
+  buildGlmFormDraft, ensureGlmForm, captureGlmFormInputs, formatGlmError, loadGlmConfigIfNeeded,
   clearSensitiveSettingsDrafts, formatCodexSaveError, loadCodexStatusIfNeeded,
 } from './form-state.mjs';
 import { dispatchWindowCustomEvent as emitWindowEvent, rpcReady } from '../../core/ui-helpers.mjs';
@@ -27,7 +28,7 @@ const UI_AGY_AP_DROP_ACTIVE = 'agy-ap-drop-active';
 
 export {
   loadAppearancePresetsIfNeeded, loadGitWorkflowStatusIfNeeded, clearSensitiveSettingsDrafts, loadCodexStatusIfNeeded,
-  loadRemoteControlStatusIfNeeded, loadStudioVersionInfoIfNeeded, stopRemotePairingTimer, stopUpdateStatusPolling,
+  loadGlmConfigIfNeeded, loadRemoteControlStatusIfNeeded, loadStudioVersionInfoIfNeeded, stopRemotePairingTimer, stopUpdateStatusPolling,
 };
 
 const MAX_AP_BYTES = 8 * 1024 * 1024, AP_MIME_RE = /^image\/(?:png|jpe?g|webp)$/i;
@@ -280,7 +281,7 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
       if (actionBtn) {
         const act = attr(actionBtn, 'data-ms-action');
         if (act === 'back') {
-          if (qs('[data-ms-codex-input="apiKey"], [data-ms-remote-input="proxyToken"]')) clearSensitiveSettingsDrafts(state, root);
+          if (qs('[data-ms-codex-input="apiKey"], [data-ms-glm-input="apiKey"], [data-ms-remote-input="proxyToken"]')) clearSensitiveSettingsDrafts(state, root);
           popView();
         } else if (act === 'appearance-upload' || act === 'import') {
           const inp = qs(act === 'import' ? '[data-ms-file-input]' : 'input[data-ms-ap-file]');
@@ -445,6 +446,61 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
           }
         } else if (act === 'codex-open-login-url' && hasRpc()) {
           if (state.codexLoginUrl && /^https:\/\//i.test(state.codexLoginUrl)) await desktopRpc.host.url.open({ url: state.codexLoginUrl });
+        } else if (act === 'glm-save-config') {
+          if (!hasRpc()) { flashPartial(); return; }
+          const isZh = isZhLangDoc(), form = captureGlmFormInputs(root, state), isValid = formGuard();
+          const mutEpoch = (state._glmEpoch = (state._glmEpoch || 0) + 1);
+          const payload = {
+            baseUrl: form.baseUrl, model: form.model,
+            ...(form.apiKey ? { apiKey: form.apiKey } : {}),
+          };
+          state.glmConfigSaving = true;
+          rerender();
+          let res = null;
+          try { res = await desktopRpc.opus.glmConfig.save(payload, { timeoutMs: 6000 }); } finally { if (isValid()) state.glmConfigSaving = false; }
+          form.apiKey = '';
+          if (res?.ok && mutEpoch === state._glmEpoch) {
+            state.glmLoading = false;
+            state.glmConfig = res;
+            if (!state.glmFormDirty) state.glmForm = buildGlmFormDraft(res);
+          }
+          if (!isValid()) return;
+          const keyEl = qs(SEL_MS_GLM_INPUT_API_KEY);
+          if (keyEl) keyEl.value = '';
+          if (res?.ok) {
+            state.glmFormDirty = false;
+            state.glmForm = buildGlmFormDraft(res);
+            state.glmConfigMsg = { tone: 'ok', text: isZh ? '✓ OpenAI 类模型配置已保存' : '✓ OpenAI-compatible API settings saved' };
+            rerender();
+            flashToast('✓ OpenAI 类模型配置已保存', '✓ OpenAI-compatible API settings saved');
+          } else {
+            state.glmConfigMsg = { tone: 'err', text: formatGlmError(res?.error, isZh, res?.detail || res?.message) };
+            rerender();
+            flashToast('保存 OpenAI 类模型配置失败', 'Failed to save OpenAI-compatible API settings', 'error');
+          }
+        } else if (act === 'glm-test-config') {
+          if (!hasRpc()) { flashPartial(); return; }
+          const isZh = isZhLangDoc(), form = captureGlmFormInputs(root, state), isValid = formGuard();
+          const payload = {
+            baseUrl: form.baseUrl, model: form.model,
+            ...(form.apiKey ? { apiKey: form.apiKey } : {}),
+          };
+          state.glmConfigTesting = true;
+          state.glmConfigMsg = { tone: 'muted', text: isZh ? '正在测试 OpenAI 类模型接口连接…' : 'Testing OpenAI-compatible API connection…' };
+          rerender();
+          let res = null;
+          try { res = await desktopRpc.opus.glmConfig.test(payload, { timeoutMs: 15000 }); } finally { if (isValid()) state.glmConfigTesting = false; }
+          if (!isValid()) return;
+          if (res?.ok) {
+            const lat = isFiniteNumber(res.latencyMs) ? ` (${res.latencyMs}ms)` : '';
+            state.glmConfigMsg = { tone: 'ok', text: isZh ? `✓ 连接正常 · ${res.model || form.model}${lat}` : `✓ Connected · ${res.model || form.model}${lat}` };
+            rerender();
+            flashToast('✓ OpenAI 类模型接口连接正常', '✓ OpenAI-compatible API connected');
+          } else {
+            state.glmConfigMsg = { tone: 'err', text: formatGlmError(res?.error, isZh, res?.detail || res?.message) };
+            rerender();
+            flashToast('OpenAI 类模型接口测试失败', 'OpenAI-compatible API test failed', 'error');
+          }
         }
         return;
       }
@@ -564,6 +620,14 @@ export function bindSettingsRootEvents(root, { studioPrefs, state, appearance, p
       return;
     }
     if (handleRemoteSettingsInput(target, root, { state })) return;
+    if (target?.matches?.('[data-ms-glm-input]')) {
+      const key = attr(target, 'data-ms-glm-input'), form = ensureGlmForm(state);
+      if (key === 'baseUrl') form.baseUrl = target.value.trim();
+      else if (key === 'model') form.model = target.value.trim();
+      else if (key === 'apiKey') form.apiKey = target.value;
+      state.glmFormDirty = true;
+      return;
+    }
     if (!target?.matches?.('[data-ms-codex-input]')) return;
     const key = attr(target, 'data-ms-codex-input'), form = ensureCodexForm(state);
     if (key === 'baseUrl') { form.baseUrl = target.value.trim(); form.baseUrlCleared = !form.baseUrl; }

@@ -281,7 +281,7 @@ test('Pure-DOM Studio Settings Runtime navigates all L1/L2/L3 views cleanly with
   gateHost.appendChild(renderL2Automation({ opusGateModel: 'opus', opusGateCarbonFallback: true }, { L: (_z, e) => e, doc }));
   assert.equal(gateHost.querySelector('[data-ms-key="opusGateCarbonFallback"]'), null);
   assert.equal(gateHost.querySelector('[data-ms-seg-val="carbon"]'), null);
-  assert.equal(gateHost.querySelectorAll('[data-ms-seg-key="opusGateModel"]').length, 3);
+  assert.equal(gateHost.querySelectorAll('[data-ms-seg-key="opusGateModel"]').length, 4);
   rt.dispose();
 });
 

@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "maga-opus-gate": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/mcp/glm-review-mcp-server.mjs"
+      ],
+      "timeoutSeconds": 120,
+      "tools": {
+        "glm_review": {
+          "eager": false,
+          "background": "off"
+        }
+      }
+    }
+  }
+}

@@ -174,7 +174,8 @@ export function readRemoteStudioPrefs(opts = {}) {
     stepPlanDockEnabled: p.stepPlanDockEnabled !== false,
     opusGateMode: p.opusGateMode || 'semi',
     opusGateModel:
-      p.opusGateModel === 'codex' ? 'codex' : p.opusGateModel === 'split' ? 'split' : 'opus',
+      p.opusGateModel === 'codex' || p.opusGateModel === 'glm' || p.opusGateModel === 'split' ? p.opusGateModel : 'opus',
+    opusGateSplitCodeReviewer: p.opusGateSplitCodeReviewer === 'glm' ? 'glm' : 'codex',
     codexPluginEnabled: Boolean(p.codexPluginEnabled),
     codexExecEnabled: Boolean(p.codexExecEnabled),
     opusGateMinQuota5hPct: Number(p.opusGateMinQuota5hPct ?? 20),

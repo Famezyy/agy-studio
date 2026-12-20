@@ -240,7 +240,7 @@ test('Settings views, studio-prefs RPC sync, opus-gate-pill, and autonomy-pill s
   for (const pattern of [/opusGateMinQuota5hPct|opusGateMinQuotaWeeklyPct/, /data-ms-seg-val="carbon"/, /opusGateCarbonFallback/, /codexPluginEnabled/, /data-ms-codex-channel/]) assert.doesNotMatch(l2AutoCodexHtml, pattern);
   const l2AutoSplitHtml = renderToHtml(renderL2Automation({ ...DEFAULT_STUDIO_PREFS, opusGateModel: 'split' }, { state: { reviewGuardrailsOpen: true }, L: (_zh, en) => en, doc: viewDoc }));
   assert.match(l2AutoSplitHtml, /data-ms-seg-key="opusGateModel"/); assert.match(l2AutoSplitHtml, /Route automatically/);
-  assert.match(l2AutoSplitHtml, /Opus High; Codex local read-only; Route automatically splits plans &amp; code/);
+  assert.match(l2AutoSplitHtml, /Opus High; Codex local read-only; OpenAI-compatible via API key; Route automatically splits plans &amp; code/);
   const l2RelayTelHtml = renderToHtml(renderL2Models({ ...DEFAULT_STUDIO_PREFS, codexPluginEnabled: true }, { executors: [], families: [] }, {
     studioPrefs: mockStudioPrefs,
     state: { codexStatus: {

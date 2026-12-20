@@ -15,8 +15,8 @@ let DatabaseSync = null;
 try { const req = createRequire(import.meta.url); ({ DatabaseSync } = req('node:sqlite')); } catch {}
 
 export const GATE_DEFAULT_PREFS = Object.freeze({
-  opusGateMode: 'semi', opusGateModel: 'opus', opusGateMinQuota5hPct: 0,
-  opusGateMinQuotaWeeklyPct: 0, opusGateMaxAutoPerSession: 2,
+  opusGateMode: 'semi', opusGateModel: 'opus', opusGateSplitCodeReviewer: 'codex',
+  opusGateMinQuota5hPct: 0, opusGateMinQuotaWeeklyPct: 0, opusGateMaxAutoPerSession: 2,
   opusGateCheckpoints: Object.freeze({ plan: true, risk: true, stop: true }),
   fleetDelegationEnabled: true, codexPluginEnabled: true, codexExecEnabled: false,
 });
@@ -35,6 +35,10 @@ const REVIEWER_MODELS = Object.freeze({
     key: 'codex', modelId: 'codex-cli', workerName: 'codex_review', label: 'Codex CLI (Read-Only)',
     pool: 'codex',
   }),
+  glm: Object.freeze({
+    key: 'glm', modelId: 'glm-api', workerName: 'glm_review', label: 'OpenAI-Compatible API (Read-Only)',
+    pool: 'glm',
+  }),
 });
 
 const UI_ONLY_EXT_RE = /\.(?:css|scss|sass|less|styl|tsx|jsx|vue|svelte|html)$/i;
@@ -44,7 +48,7 @@ const CODEX_AUDIT_SUBTYPES = new Set(['diff', 'release', 'code_audit', 'risk']);
 
 export function normalizeReviewerModel(raw) {
   const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
-  return s === 'codex' || s === 'split' ? s : 'opus';
+  return s === 'codex' || s === 'glm' || s === 'split' ? s : 'opus';
 }
 
 export function normalizeConcreteReviewerModel(raw) {
@@ -80,7 +84,10 @@ export function resolveCheckpointReviewer(configuredModel, kind = 'review', opts
   if (override) return override;
   const subtype = String(opts?.auditSubtype || '').trim().toLowerCase();
   const codeAudit = (effectiveKind === 'review' || effectiveKind === 'stop') && CODEX_AUDIT_SUBTYPES.has(subtype);
-  if (CODEX_SPLIT_KINDS.has(effectiveKind) || codeAudit) return opts?.codexAuthored === true ? 'carbon' : 'codex';
+  const splitCodeReviewer = opts?.splitCodeReviewer === 'glm' ? 'glm' : 'codex';
+  if (CODEX_SPLIT_KINDS.has(effectiveKind) || codeAudit) {
+    return opts?.codexAuthored === true ? 'carbon' : splitCodeReviewer;
+  }
   return 'opus';
 }
 
@@ -92,7 +99,7 @@ export function resolveReviewerSpec(rawModel) {
 export function isSelfOrHigherModel(reviewerKey, currentModelName) {
   // Gemini coordinators may dispatch an independent read-only Carbon worker.
   const norm = normalizeConcreteReviewerModel(reviewerKey) || normalizeReviewerModel(reviewerKey);
-  if (norm === 'codex' || norm === 'split') return false;
+  if (norm === 'codex' || norm === 'glm' || norm === 'split') return false;
   const m = String(currentModelName || '').trim();
   if (!m) return false;
   return /opus/i.test(m);
@@ -130,6 +137,7 @@ export function loadPrefs(prefsPath) {
   if (Number(raw.schema || 1) < 2 && raw.autonomyProfile === 'fleet' && opusGateMode === 'auto') opusGateMode = 'semi';
   return {
     opusGateMode, opusGateModel: normalizeReviewerModel(raw.opusGateModel),
+    opusGateSplitCodeReviewer: raw.opusGateSplitCodeReviewer === 'glm' ? 'glm' : 'codex',
     opusGateMinQuota5hPct: clampInt(raw.opusGateMinQuota5hPct, 0, 80, DEFAULT_PREFS.opusGateMinQuota5hPct),
     opusGateMinQuotaWeeklyPct: clampInt(raw.opusGateMinQuotaWeeklyPct, 0, 60, DEFAULT_PREFS.opusGateMinQuotaWeeklyPct),
     opusGateMaxAutoPerSession: clampInt(raw.opusGateMaxAutoPerSession, 1, 5, DEFAULT_PREFS.opusGateMaxAutoPerSession),
@@ -162,22 +170,25 @@ export function resolveQuotaSnapshot(quotaPath) {
 
 export function evaluateQuotaPolicy(prefs, quota, opts = {}) {
   const configuredModel = normalizeReviewerModel(prefs?.opusGateModel);
-  const effectiveKind = resolveEffectiveCheckpointKind(configuredModel, opts?.kind, opts);
+  const splitCodeReviewer = (opts?.splitCodeReviewer ?? prefs?.opusGateSplitCodeReviewer) === 'glm' ? 'glm' : 'codex';
+  const splitOpts = { ...opts, splitCodeReviewer };
+  const effectiveKind = resolveEffectiveCheckpointKind(configuredModel, opts?.kind, splitOpts);
   const rawOverride = normalizeConcreteReviewerModel(opts?.overrideModel);
   const targetModel = configuredModel === 'split'
-    ? resolveCheckpointReviewer(configuredModel, effectiveKind, opts)
+    ? resolveCheckpointReviewer(configuredModel, effectiveKind, splitOpts)
     : rawOverride || configuredModel;
   const codexAuthored = opts?.codexAuthored === true;
   const baseSplitTarget =
     configuredModel === 'split' && targetModel === 'carbon'
-      ? resolveCheckpointReviewer(configuredModel, effectiveKind, { auditSubtype: opts?.auditSubtype })
+      ? resolveCheckpointReviewer(configuredModel, effectiveKind, { auditSubtype: opts?.auditSubtype, splitCodeReviewer })
       : '';
   const authorOverride =
-    baseSplitTarget === 'codex' && targetModel === 'carbon' && codexAuthored ? 'codex_authored' : '';
+    (baseSplitTarget === 'codex' || baseSplitTarget === 'glm') && targetModel === 'carbon' && codexAuthored
+      ? 'codex_authored' : '';
   const codexAuthoredFiles =
     codexAuthored && Array.isArray(opts?.codexAuthoredFiles) ? opts.codexAuthoredFiles.slice(0, 10) : [];
   const spec = resolveReviewerSpec(targetModel);
-  const dispatchTool = spec.key === 'codex' ? 'codex_review' : 'swarm';
+  const dispatchTool = spec.key === 'codex' ? 'codex_review' : spec.key === 'glm' ? 'glm_review' : 'swarm';
 
   // Snapshots are for display only. The selected reviewer reports runtime errors.
   const pool5hPct = spec.pool === 'codex'

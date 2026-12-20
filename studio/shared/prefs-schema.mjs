@@ -226,6 +226,7 @@ export const DEFAULT_STUDIO_PREFS = Object.freeze({
   // Review Gate (Opus High / Codex)
   opusGateMode: 'semi',
   opusGateModel: 'opus',
+  opusGateSplitCodeReviewer: 'codex',
   opusGateMinQuota5hPct: 0,
   opusGateMinQuotaWeeklyPct: 0,
   opusGateMaxAutoPerSession: 2,
@@ -287,7 +288,8 @@ export const STUDIO_PREFS_ENUMS = {
   quotaDisplayMode: new Set(['used', 'remaining']),
   sidebarProjectSortMode: new Set(['recent', 'fixed', 'name', 'usage']),
   opusGateMode: new Set(['off', 'semi', 'auto']),
-  opusGateModel: new Set(['opus', 'codex', 'split']),
+  opusGateModel: new Set(['opus', 'codex', 'glm', 'split']),
+  opusGateSplitCodeReviewer: new Set(['codex', 'glm']),
   autoCompactMode: new Set(['off', 'semi', 'auto']),
   anchorsMode: new Set(['off', 'semi']),
   fleetVerifyMode: new Set(['off', 'semi', 'auto']),
@@ -714,6 +716,8 @@ export function sanitizeStudioPrefs(raw, defaults = DEFAULT_STUDIO_PREFS) {
     opusGateMode,
     opusGateModel: enumOr('opusGateModel', STUDIO_PREFS_ENUMS.opusGateModel.has(def.opusGateModel)
       ? def.opusGateModel : DEFAULT_STUDIO_PREFS.opusGateModel),
+    opusGateSplitCodeReviewer: enumOr('opusGateSplitCodeReviewer', STUDIO_PREFS_ENUMS.opusGateSplitCodeReviewer.has(def.opusGateSplitCodeReviewer)
+      ? def.opusGateSplitCodeReviewer : DEFAULT_STUDIO_PREFS.opusGateSplitCodeReviewer),
     opusGateMinQuota5hPct: clampInt(src.opusGateMinQuota5hPct, 0, 80, def.opusGateMinQuota5hPct),
     opusGateMinQuotaWeeklyPct: clampInt(src.opusGateMinQuotaWeeklyPct, 0, 60, def.opusGateMinQuotaWeeklyPct),
     opusGateMaxAutoPerSession: clampInt(src.opusGateMaxAutoPerSession, 1, 5, def.opusGateMaxAutoPerSession),

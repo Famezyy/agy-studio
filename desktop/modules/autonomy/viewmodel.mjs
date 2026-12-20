@@ -65,7 +65,7 @@ export function resolveAutonomyPillViewModel(input = {}) {
   };
   if (activeReview) {
     const revModel = normalizeConcreteReviewerModel(activeReview.model) || normalizeReviewerModel(activeReview.model, 'opus');
-    const short = revModel === 'codex' ? 'Codex' : revModel === 'carbon' ? 'Carbon' : 'Opus';
+    const short = revModel === 'codex' ? 'Codex' : revModel === 'glm' ? 'OpenAI API' : revModel === 'carbon' ? 'Carbon' : 'Opus';
     const label = tr(`${short} 审查中`, `${short} Reviewing`);
     return {
       ...base,
@@ -86,7 +86,7 @@ export function resolveAutonomyPillViewModel(input = {}) {
   }
 
   if (reviewProp && reviewProp.recommendBoost && input.review?.boostAvailable) {
-    const revModel = resolveProposalReviewerModel(configuredReviewerModel, reviewProp, '', true);
+    const revModel = resolveProposalReviewerModel(configuredReviewerModel, reviewProp, '', true, input.prefs?.opusGateSplitCodeReviewer);
     const spec = REVIEWER_META[revModel] || REVIEWER_META.opus;
     const altModel = resolveAlternateReviewerModel(revModel, reviewProp);
     return {
@@ -100,7 +100,7 @@ export function resolveAutonomyPillViewModel(input = {}) {
   }
 
   if (reviewProp) {
-    const revModel = resolveProposalReviewerModel(configuredReviewerModel, reviewProp, '', true);
+    const revModel = resolveProposalReviewerModel(configuredReviewerModel, reviewProp, '', true, input.prefs?.opusGateSplitCodeReviewer);
     const spec = REVIEWER_META[revModel] || REVIEWER_META.opus;
     const altModel = resolveAlternateReviewerModel(revModel, reviewProp);
     const samePoolProp = !reviewProp.quotaPool || reviewProp.quotaPool === spec.pool;

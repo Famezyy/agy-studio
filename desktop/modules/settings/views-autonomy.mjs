@@ -1,15 +1,18 @@
 /**
  * Pure-DOM Views for AGY Studio Settings -> Workflow & Automation (L2).
  */
-import { actionButton } from '../../core/dom.mjs';
+import { actionButton, UI_AGY_MS_INPUT, UI_AGY_MS_INPUT_ROW, UI_AGY_MS_STATUS_LINE } from '../../core/dom.mjs';
+import { isString } from '../../core/env.mjs';
 import { fragmentWithDoc, h } from '../../../studio/shared/dom-kit.mjs';
+import { DEFAULT_GLM_BASE_URL, DEFAULT_GLM_MODEL } from './form-state.mjs';
 import {
-  settingsElement, percentOptions, pickReviewModel, renderSectionL, renderSegRowL,
-  renderSwitchList, renderSwitchRow, valueOptions,
+  settingsElement, percentOptions, pickReviewModel, renderActionBtn, renderSectionL, renderSegRowL,
+  renderStackRow, renderSwitchList, renderSwitchRow, renderTools, valueOptions,
 } from './ui-primitives.mjs';
 
 const MODE_OFF_SUGGEST_AUTO = [['off', '关闭', 'Off'], ['semi', '提示', 'Suggest'], ['auto', '自动', 'Automatic']];
-const REVIEWER_OPTIONS = [['opus', 'Opus High'], ['codex', 'Codex'], ['split', '自动分配', 'Route automatically']];
+const REVIEWER_OPTIONS = [['opus', 'Opus High'], ['codex', 'Codex'], ['glm', 'OpenAI 类模型', 'OpenAI-compatible'], ['split', '自动分配', 'Route automatically']];
+const SPLIT_CODE_REVIEWER_OPTIONS = [['codex', 'Codex'], ['glm', 'OpenAI 类模型', 'OpenAI-compatible']];
 const formatPct = (v) => `${v}%`;
 
 function withCustomOption(options, curVal, formatVal = (v) => v) {
@@ -21,7 +24,66 @@ function withCustomOption(options, curVal, formatVal = (v) => v) {
 const customPercentOptions = (vals, cur, prefix = []) => withCustomOption([...prefix, ...percentOptions(vals)], cur, formatPct);
 
 const formatModeLabel = (mode, L) => (mode === 'auto' ? L('自动', 'Automatic') : mode === 'off' ? L('关闭', 'Off') : L('提示', 'Suggest'));
-export const formatReviewerLabel = (model, L) => (model === 'codex' ? 'Codex' : model === 'split' ? L('自动分配', 'Route automatically') : 'Opus High');
+export const formatReviewerLabel = (model, L) => (
+  model === 'codex' ? 'Codex'
+  : model === 'glm' ? L('OpenAI 类模型', 'OpenAI-compatible')
+  : model === 'split' ? L('自动分配', 'Route automatically')
+  : 'Opus High'
+);
+
+function renderGlmConfigRow(state, L, doc) {
+  const div = settingsElement(doc, 'div');
+  const cfg = state?.glmConfig || null;
+  const form = state?.glmForm || null;
+  const baseUrl = form?.baseUrl !== undefined ? form.baseUrl : (cfg?.baseUrl || DEFAULT_GLM_BASE_URL);
+  const model = form?.model !== undefined ? form.model : (cfg?.model || DEFAULT_GLM_MODEL);
+  const apiKey = form?.apiKey !== undefined ? form.apiKey : '';
+  const hasKey = Boolean(cfg?.hasApiKey);
+  const masked = isString(cfg?.apiKeyMasked) && cfg.apiKeyMasked ? ` (${cfg.apiKeyMasked})` : '';
+  const msg = state?.glmConfigMsg || null;
+  const msgText = isString(msg) ? msg : msg?.text || '';
+  const msgEl = msgText
+    ? div({ className: UI_AGY_MS_STATUS_LINE, 'data-tone': (typeof msg === 'object' && msg?.tone) || 'muted', 'data-ms-glm-msg': '1' }, msgText)
+    : null;
+  const apiKeyInput = h('input', {
+    doc, type: 'password', className: UI_AGY_MS_INPUT, 'data-ms-glm-input': 'apiKey', 'data-ms-sensitive': '1',
+    autocomplete: 'off', spellcheck: 'false',
+    placeholder: hasKey ? L('已保存密钥（留空保留现有密钥）', 'Key saved (leave blank to keep)') : L('输入 API Key', 'Enter API key'),
+  });
+  if (apiKey) apiKeyInput.value = apiKey;
+  return renderStackRow(
+    L('OpenAI 类模型 API 配置', 'OpenAI-compatible API configuration'),
+    L('兼容 OpenAI Chat Completions 接口；密钥仅保存在本机，不会随设置导出', 'OpenAI-compatible Chat Completions API; key is stored locally and excluded from exports'),
+    div(
+      { style: { display: 'flex', flexDirection: 'column', gap: '8px' }, 'data-ms-glm-config': '1' },
+      div(
+        { className: UI_AGY_MS_STATUS_LINE, 'data-tone': hasKey ? 'ok' : 'muted', 'data-ms-glm-key-status': hasKey ? 'ready' : 'missing' },
+        hasKey ? L(`密钥状态：已配置${masked}`, `API key: Configured${masked}`) : L('密钥状态：未配置 API Key', 'API key: Not configured')
+      ),
+      div(
+        UI_AGY_MS_INPUT_ROW,
+        h('input', {
+          doc, type: 'text', className: UI_AGY_MS_INPUT, 'data-ms-glm-input': 'baseUrl', value: baseUrl,
+          autocomplete: 'off', spellcheck: 'false', placeholder: DEFAULT_GLM_BASE_URL,
+        })
+      ),
+      div(
+        UI_AGY_MS_INPUT_ROW,
+        h('input', {
+          doc, type: 'text', className: UI_AGY_MS_INPUT, 'data-ms-glm-input': 'model', value: model,
+          autocomplete: 'off', spellcheck: 'false', placeholder: DEFAULT_GLM_MODEL,
+        })
+      ),
+      div(UI_AGY_MS_INPUT_ROW, apiKeyInput),
+      renderTools([
+        renderActionBtn('glm-save-config', L('保存配置', 'Save'), '', { disabled: Boolean(state?.glmConfigSaving) }, doc),
+        renderActionBtn('glm-test-config', L('测试连接', 'Test connection'), '', { disabled: Boolean(state?.glmConfigTesting) }, doc),
+      ], { style: { padding: '2px 0 0' } }, doc),
+      msgEl
+    ),
+    doc
+  );
+}
 export const formatReviewSummary = (p, L) => `${formatModeLabel(p?.opusGateMode || 'semi', L)} · ${formatReviewerLabel(pickReviewModel(p), L)}`;
 
 export function formatCompactionSummary(p, L) {
@@ -102,7 +164,13 @@ export function renderL2Automation(p = {}, { state = {}, L, doc } = {}) {
       'Cross-review',
       [
         segRow('opusGateMode', '审查模式', 'Review mode', '关闭停用；提示在底栏建议；自动在触发条件满足时自动审查', 'Off disables; Suggest prompts in dock; Automatic runs when triggers match', MODE_OFF_SUGGEST_AUTO, p?.opusGateMode || 'semi', 'studio'),
-        segRow('opusGateModel', '审查模型', 'Reviewer', 'Opus 固定 High；Codex 本地只读；自动分配按方案与代码路由', 'Opus High; Codex local read-only; Route automatically splits plans & code', REVIEWER_OPTIONS, selectedModel, 'studio', true),
+        segRow('opusGateModel', '审查模型', 'Reviewer', 'Opus 固定 High；Codex 本地只读；OpenAI 类模型需配置 API Key；自动分配按方案与代码路由', 'Opus High; Codex local read-only; OpenAI-compatible via API key; Route automatically splits plans & code', REVIEWER_OPTIONS, selectedModel, 'studio', true),
+        ...(selectedModel === 'split'
+          ? [segRow('opusGateSplitCodeReviewer', '自动分配代码审查者', 'Split code reviewer', '非 UI 代码、排障与发布审计所派发的只读审查者', 'Read-only reviewer dispatched for non-UI code, debug & release audits', SPLIT_CODE_REVIEWER_OPTIONS, p?.opusGateSplitCodeReviewer === 'glm' ? 'glm' : 'codex', 'studio')]
+          : []),
+        ...(selectedModel === 'glm' || (selectedModel === 'split' && p?.opusGateSplitCodeReviewer === 'glm')
+          ? [renderGlmConfigRow(state, L, doc)]
+          : []),
         h(
           'div',
           { className: 'agy-ms-adv-wrap', 'data-open': guardrailsOpen ? '1' : '0', doc },

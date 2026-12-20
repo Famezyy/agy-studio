@@ -494,7 +494,7 @@ test('Opus/Codex/Split pref parity, Settings L2 automation gate UI, and low-quot
   const segModes = [...settingsHost.querySelectorAll('[data-ms-seg-key="opusGateMode"]')].map((b) => b.getAttribute('data-ms-seg-val'));
   deepEqual(segModes, ['off', 'semi', 'auto']);
   const segModels = [...settingsHost.querySelectorAll('[data-ms-seg-key="opusGateModel"]')].map((b) => b.getAttribute('data-ms-seg-val'));
-  deepEqual(segModels, ['opus', 'codex', 'split']);
+  deepEqual(segModels, ['opus', 'codex', 'glm', 'split']);
   equal(settingsHost.querySelector('[data-ms-seg-key="opusGateModel"][data-ms-seg-val="opus"]')?.getAttribute('aria-checked'), 'true');
   const cpKeys = [...settingsHost.querySelectorAll('[data-ms-kind="opus-cp"]')].map((b) => b.getAttribute('data-ms-key'));
   deepEqual(cpKeys, ['plan', 'risk', 'stop']);
@@ -505,7 +505,7 @@ test('Opus/Codex/Split pref parity, Settings L2 automation gate UI, and low-quot
   splitHost.appendChild(renderL2Automation({ ...DEFAULT_STUDIO_PREFS, opusGateModel: 'split' }, { state: { reviewGuardrailsOpen: true }, L: (_zh, en) => en, doc: settingsDoc }));
   equal(splitHost.querySelector('[data-ms-seg-key="opusGateModel"][data-ms-seg-val="split"]')?.getAttribute('aria-checked'), 'true');
   match(splitHost.textContent || '', /Route automatically/);
-  match(splitHost.textContent || '', /Opus High; Codex local read-only; Route automatically splits plans & code/);
+  match(splitHost.textContent || '', /Opus High; Codex local read-only; OpenAI-compatible via API key; Route automatically splits plans & code/);
   equal(splitHost.querySelector('[data-ms-seg-key="opusGateMinQuota5hPct"]'), null);
   settingsDom.window.close();
   const dirs = makeTempWorkspace('agy-pw-gate-');

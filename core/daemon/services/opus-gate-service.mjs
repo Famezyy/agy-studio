@@ -108,14 +108,15 @@ const MAX_DIFF_SNIPPET_LINES = 250;
 const MAX_DIFF_SNIPPET_CHARS = 12_000;
 const PLUGIN_NAME = 'maga-opus-gate';
 const REQUIRED_PLUGIN_FILES = [
-  'plugin.json', 'hooks.json', 'hooks/gate-check.mjs', 'hooks/lib/git-landing.mjs',
+  'plugin.json', 'hooks.json', 'mcp_config.json', 'mcp/glm-review-mcp-server.mjs',
+  'hooks/gate-check.mjs', 'hooks/lib/git-landing.mjs',
   'hooks/lib/core.gen.mjs', 'hooks/lib/quota-probe.mjs',
   'hooks/lib/proposal-builder.mjs', 'hooks/lib/conversation-state.mjs', 'hooks/lib/gate-preflight.mjs',
   'hooks/roles/review-gate.mjs', 'hooks/roles/subagent-wait.mjs',
   'hooks/roles/swarm-model-guard.mjs', 'hooks/roles/plan-license.mjs', 'hooks/roles/fleet-guards.mjs',
 ];
 const OPUS_GATE_PLUGIN_FILES = [...REQUIRED_PLUGIN_FILES, 'rules/AGENTS.md', 'skills/opus-gate/SKILL.md'];
-const EXECUTABLE_PLUGIN_FILES = new Set(['hooks/gate-check.mjs']);
+const EXECUTABLE_PLUGIN_FILES = new Set(['hooks/gate-check.mjs', 'mcp/glm-review-mcp-server.mjs']);
 
 function cleanSec(val) {
   if (val === null || val === undefined || val === '') return null;
@@ -245,7 +246,9 @@ export function getOpusGateStatus(payload = {}, opts = {}) {
   if (rawProp) {
     const proposalReviewer =
       configuredModel === 'split'
-        ? resolveCheckpointReviewer('split', rawProp.kind || 'review', rawProp)
+        ? resolveCheckpointReviewer('split', rawProp.kind || 'review', {
+            ...rawProp, splitCodeReviewer: prefs?.opusGateSplitCodeReviewer,
+          })
         : configuredModel;
     const live = evaluateLivePoolQuota(prefs, quotaState, proposalReviewer, rawProp);
     proposal = {
@@ -325,6 +328,10 @@ const REVIEWER_MODELS = Object.freeze({
     key: 'codex', modelId: 'codex-cli', workerName: 'codex_review', label: 'Codex CLI (Read-Only)',
     shortLabel: 'Codex', pool: 'codex', poolLabel: 'Codex',
   }),
+  glm: Object.freeze({
+    key: 'glm', modelId: 'glm-api', workerName: 'glm_review', label: 'OpenAI-Compatible API (Read-Only)',
+    shortLabel: 'OpenAI API', pool: 'glm', poolLabel: 'OpenAI API',
+  }),
 });
 
 const SPLIT_CODEX_KINDS = new Set(['risk', 'debug', 'diff', 'release', 'code_audit']);
@@ -335,9 +342,10 @@ const UI_ONLY_EXT_RE = /\.(?:css|scss|sass|less|styl|tsx|jsx|vue|svelte|html)$/i
 export function normalizeReviewerModel(raw, fallback = 'opus') {
   const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
   if (s === 'codex') return 'codex';
+  if (s === 'glm') return 'glm';
   if (s === 'split') return 'split';
   if (s === 'opus') return 'opus';
-  return fallback === 'codex' || fallback === 'split' ? fallback : 'opus';
+  return fallback === 'codex' || fallback === 'glm' || fallback === 'split' ? fallback : 'opus';
 }
 
 export function normalizeConcreteReviewerModel(raw) {
@@ -369,7 +377,10 @@ export function resolveCheckpointReviewer(configuredModel, kind = 'review', opts
   const rawSubtype = typeof opts === 'string' ? opts : opts?.auditSubtype;
   const subtype = typeof rawSubtype === 'string' ? rawSubtype.trim().toLowerCase() : '';
   const codeAudit = (k === 'review' || k === 'stop' || !k) && SPLIT_CODEX_SUBTYPES.has(subtype);
-  if (SPLIT_CODEX_KINDS.has(k) || codeAudit) return opts?.codexAuthored === true ? 'carbon' : 'codex';
+  const splitCodeReviewer = opts?.splitCodeReviewer === 'glm' ? 'glm' : 'codex';
+  if (SPLIT_CODEX_KINDS.has(k) || codeAudit) {
+    return opts?.codexAuthored === true ? 'carbon' : splitCodeReviewer;
+  }
   return 'opus';
 }
 
@@ -386,10 +397,10 @@ export function evaluateLivePoolQuota(prefs, quotaState, reviewerKey, proposal =
     pool?.fiveHourRemainingPct ?? (samePool ? proposal.pool5hPct : null) ?? proposal?.[`${spec.pool}5hPct`] ?? null;
   const weeklyPct =
     pool?.weeklyRemainingPct ?? (samePool ? proposal.poolWeeklyPct : null) ?? proposal?.[`${spec.pool}WeeklyPct`] ?? null;
+  const dispatchTool = spec.key === 'codex' ? 'codex_review' : spec.key === 'glm' ? 'glm_review' : 'swarm';
   return {
     reviewerModel: spec.key, recommendedModelId: spec.modelId, recommendedTier: 'high',
-    workerName: spec.workerName,
-    dispatchTool: spec.key === 'codex' ? 'codex_review' : 'swarm', quotaPool: spec.pool,
+    workerName: spec.workerName, dispatchTool, quotaPool: spec.pool,
     fiveHourPct, weeklyPct, ...REVIEW_QUOTA_FLAGS,
   };
 }
@@ -438,6 +449,7 @@ export async function buildOpusHandoffBrief(payload = {}, opts = {}) {
   }
   const selectedModel = resolveCheckpointReviewer(mode, kind, {
     ...proposalOpts, auditSubtype,
+    splitCodeReviewer: payload?.splitCodeReviewer || prefs?.opusGateSplitCodeReviewer,
     codexEscalationRequired: isCodexDeadlock(matchingProp) || isCodexDeadlock(payload),
     overrideModel: payload?.overrideModel || matchingProp?.overrideModel || requested,
     authorOverride: matchingProp?.authorOverride || payload?.authorOverride,
@@ -598,8 +610,22 @@ export async function buildOpusHandoffBrief(payload = {}, opts = {}) {
         ]
           .filter(Boolean)
           .join('\n')
-      : [
-          `[MAGA Review Gate · ${sanitizeInlineText(kind, 32)}] Please load the \`opus-gate\` skill and delegate a compact, read-only ${spec.label} checkpoint review via \`swarm\` using worker \`${spec.workerName}\` with \`model: "${spec.modelId}"\`.`,
+      : spec.key === 'glm'
+        ? [
+            `[MAGA Review Gate · ${sanitizeInlineText(kind, 32)}] Please invoke the read-only \`glm_review\` MCP tool from \`maga-opus-gate\` (NOT \`swarm\`) to perform a ${spec.label} checkpoint review.`,
+            `- Pass concise goal, diff (or cwd), kind, and focus context, keep the review strictly read-only, and verify findings directly against raw diff & test output.`,
+            falsificationBullet,
+            `- Summarize the returned Verdict (\`APPROVE\` / \`REVISE\` / \`HOLD\`) and P0/P1/P2 findings (\`file:line\`).`,
+            '',
+            '### Gate Context',
+            scopeBlock,
+            relatedClaimsBlock,
+          ]
+            .filter(Boolean)
+            .join('\n')
+        : [
+            `[MAGA Review Gate · ${sanitizeInlineText(kind, 32)}] Please load the \`opus-gate\` skill and delegate a compact, read-only ${spec.label} checkpoint review via \`swarm\` using worker \`${spec.workerName}\` with \`model: "${spec.modelId}"\`.`,
+
           `- Only use \`fork: "coordinator"\` if \`${sanitizeInlineText(kind, 32)}\` is \`debug\` escalation; otherwise omit \`fork\` to keep context compact.`,
           `- Instruct \`${spec.workerName}\` to inspect strictly read-only using batched parallel reads/checks within **<= 3 batched read/verify turns + 1 \`post_message\` turn**, never run \`npm test\` / \`node --test\` / \`/tmp\` probe scripts or write/edit files, keep output under **500 words**, verify directly against raw diff & test output (Escape Valve: read at most <= 2 extra files ONLY if claims contradict raw diff), and post \`@coordinator [done]\` with Verdict (\`APPROVE\` / \`REVISE\` / \`HOLD\`) and P0/P1/P2 findings (\`file:line\`).`,
           `- Keep \`${spec.workerName}\` warm in \`waiting\` state across revisions and send follow-up deltas via \`swarm\` \`send\` — never \`kill\` on intermediate \`REVISE\`/\`HOLD\`; only \`kill\` after final \`APPROVE\` or when abandoning.`,

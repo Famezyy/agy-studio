@@ -30,6 +30,10 @@ export const REVIEWER_META = Object.freeze({
     key: 'codex', modelId: 'codex-cli', workerName: 'codex_review', label: 'Codex CLI (Read-Only)', shortLabel: 'Codex',
     pool: 'codex', poolLabel: 'Codex',
   }),
+  glm: Object.freeze({
+    key: 'glm', modelId: 'glm-api', workerName: 'glm_review', label: 'OpenAI-Compatible API (Read-Only)', shortLabel: 'OpenAI API',
+    pool: 'glm', poolLabel: 'OpenAI API',
+  }),
 });
 
 const SPLIT_CODEX_RE = /^(?:risk|debug|diff|release|code_audit)$/;
@@ -41,7 +45,8 @@ const isCodexAuthoredProp = (prop) => Boolean(prop && (prop.authorOverride === K
 
 export function normalizeReviewerModel(raw, fallback = 'opus') {
   const s = isString(raw) ? raw.trim().toLowerCase() : '';
-  return s === 'codex' ? 'codex' : s === 'opus' ? 'opus' : fallback === 'codex' ? 'codex' : 'opus';
+  if (s === 'codex' || s === 'glm' || s === 'opus') return s;
+  return fallback === 'codex' || fallback === 'glm' ? fallback : 'opus';
 }
 
 export function normalizeConcreteReviewerModel(raw) {
@@ -53,11 +58,11 @@ const normConcrete = normalizeConcreteReviewerModel;
 
 export function resolveAlternateReviewerModel(modelKey, prop = null) {
   const cur = normConcrete(modelKey) || 'opus';
-  if (cur === 'carbon' || cur === 'codex') return 'opus';
+  if (cur === 'carbon' || cur === 'codex' || cur === 'glm') return 'opus';
   return isCodexAuthoredProp(prop) ? null : 'codex';
 }
 
-export function resolveProposalReviewerModel(cfgRaw, prop = null, kindOverride = '', preferProp = false) {
+export function resolveProposalReviewerModel(cfgRaw, prop = null, kindOverride = '', preferProp = false, splitCodeReviewer = 'codex') {
   const cfg = isString(cfgRaw) ? cfgRaw.trim().toLowerCase() : '';
   const ko = isString(kindOverride) ? kindOverride.trim().toLowerCase() : '';
   const pk = lowerText(prop?.kind), sameKind = (!ko || ko === pk) && Boolean(prop);
@@ -79,21 +84,22 @@ export function resolveProposalReviewerModel(cfgRaw, prop = null, kindOverride =
     if (propModel === 'carbon') { return !cfg && !SPLIT_OPUS_RE.test(kind) && !deadlock && !uiOnlyRisk ? 'carbon' : 'opus'; }
     return propModel;
   }
-  if (cfg !== 'split') return cfg === 'codex' ? 'codex' : 'opus';
+  if (cfg !== 'split') return cfg === 'codex' ? 'codex' : cfg === 'glm' ? 'glm' : 'opus';
   if (deadlock || SPLIT_OPUS_RE.test(kind) || uiOnlyRisk) return 'opus';
   if (sameKind && prop.authorOverride === KEY_CODEX_AUTHORED) return 'carbon';
   if (propModel) return propModel;
   const codexAuthored = Boolean(sameKind && isCodexAuthoredProp(prop));
-  if (SPLIT_CODEX_RE.test(kind)) return codexAuthored ? 'carbon' : 'codex';
+  const splitCode = lowerText(splitCodeReviewer) === 'glm' ? 'glm' : 'codex';
+  if (SPLIT_CODEX_RE.test(kind)) return codexAuthored ? 'carbon' : splitCode;
   const sub = lowerText(prop?.auditSubtype);
-  if ((!kind || kind === 'review' || kind === 'stop') && SPLIT_SUB_RE.test(sub)) { return codexAuthored ? 'carbon' : 'codex'; }
+  if ((!kind || kind === 'review' || kind === 'stop') && SPLIT_SUB_RE.test(sub)) { return codexAuthored ? 'carbon' : splitCode; }
   return 'opus';
 }
 
-export function computeReviewerPoolState(modelKey, quotaState = null, prop = null, _prefs = null, zh = isZhUi()) {
+export function computeReviewerPoolState(modelKey, quotaState = null, prop = null, prefs = null, zh = isZhUi()) {
   const rawKey = lowerText(modelKey);
   const key = rawKey === 'split'
-    ? resolveProposalReviewerModel('split', prop)
+    ? resolveProposalReviewerModel('split', prop, '', false, prefs?.opusGateSplitCodeReviewer)
     : normConcrete(rawKey) || normalizeReviewerModel(rawKey, 'opus');
   const spec = REVIEWER_META[key] || REVIEWER_META.opus, isCodex = key === 'codex';
   const pool = quotaState?.[spec.pool] || null;
@@ -107,7 +113,7 @@ export function computeReviewerPoolState(modelKey, quotaState = null, prop = nul
   if (wk != null) parts.push(`${zh ? '周' : 'Wk'} ${Math.round(wk)}%`);
   return {
     spec, fiveHourPct: h5, weeklyPct: wk, quotaBlocked: false,
-    quotaText: parts.length ? `${spec.poolLabel} ${parts.join(' · ')}` : isCodex ? 'Codex CLI' : spec.shortLabel,
+    quotaText: parts.length ? `${spec.poolLabel} ${parts.join(' · ')}` : isCodex ? 'Codex CLI' : key === 'glm' ? 'OpenAI API' : spec.shortLabel,
   };
 }
 
@@ -150,8 +156,9 @@ export function createOpusGatePillRuntime({ studioPrefs, openSubagent, isSubagen
   const isEnabled = () => getMode() !== 'off';
   const getCfgModel = () => {
     const s = lowerText(studioPrefs?.get?.()?.opusGateModel);
-    return s === 'codex' || s === 'split' ? s : 'opus';
+    return s === 'codex' || s === 'glm' || s === 'split' ? s : 'opus';
   };
+  const getSplitCodeReviewer = () => (lowerText(studioPrefs?.get?.()?.opusGateSplitCodeReviewer) === 'glm' ? 'glm' : 'codex');
   const getDefaultReviewerModel = () => normalizeReviewerModel(studioPrefs?.get?.()?.opusGateModel, 'opus');
   const proposalKey = (cid, prop) => (cid && prop ? `${cid}:${prop.kind || 'review'}:${prop.diffHash || prop.ts || 0}` : '');
 
@@ -200,11 +207,11 @@ export function createOpusGatePillRuntime({ studioPrefs, openSubagent, isSubagen
       const ch = raw[i];
       if (!ch?.id || ch.running !== true || ch.killed) continue;
       const rawName = trimText(ch.agentName || ch.role || ch.title);
-      if (!/(?:^|[\s@_-])(?:opus|carbon|codex|review)(?:[\s_-]|$)/i.test(rawName)) continue;
-      const detectModel = (s) => /carbon/i.test(s) ? 'carbon' : /codex/i.test(s) ? 'codex' : /opus|claude/i.test(s) ? 'opus' : '';
+      if (!/(?:^|[\s@_-])(?:opus|carbon|codex|glm|review)(?:[\s_-]|$)/i.test(rawName)) continue;
+      const detectModel = (s) => /carbon/i.test(s) ? 'carbon' : /codex/i.test(s) ? 'codex' : /\bglm\b|glm_review/i.test(s) ? 'glm' : /opus|claude/i.test(s) ? 'opus' : '';
       const idHint = `${ch.agentName || ''} ${ch.role || ''} ${ch.modelName || ''} ${ch.model || ''}`.trim() || rawName;
       const model = detectModel(idHint) || detectModel(rawName) || getDefaultReviewerModel();
-      const shortLabel = model === 'codex' ? 'Codex' : model === 'carbon' ? 'Carbon' : 'Opus';
+      const shortLabel = model === 'codex' ? 'Codex' : model === 'glm' ? 'OpenAI API' : model === 'carbon' ? 'Carbon' : 'Opus';
       const calls = Number(ch.calls || 0), outTok = Number(ch.outTok || 0);
       const linkedOpen = Boolean(isCallable(isSubagentOpen) && isSubagentOpen(ch.id));
       const tipParts = [rawName || REVIEWER_META[model]?.workerName || 'review-opus'];
@@ -269,17 +276,18 @@ export function createOpusGatePillRuntime({ studioPrefs, openSubagent, isSubagen
     if (!box || !rpcReady()) return false;
     const configuredModel = getCfgModel(), concreteOverride = normConcrete(modelOverride);
     const sameKindProp = curProp && (!kind || kind === 'review' || kind === curProp.kind) ? curProp : null;
+    const splitCodeReviewer = getSplitCodeReviewer();
     let resolvedModel =
       concreteOverride ||
       (configuredModel === 'split'
-        ? resolveProposalReviewerModel('split', curProp, kind && kind !== 'review' ? kind : '')
+        ? resolveProposalReviewerModel('split', curProp, kind && kind !== 'review' ? kind : '', false, splitCodeReviewer)
         : getDefaultReviewerModel());
-    if (configuredModel === 'split' && resolvedModel === 'codex' && isCodexAuthoredProp(sameKindProp)) {
+    if (configuredModel === 'split' && (resolvedModel === 'codex' || resolvedModel === 'glm') && isCodexAuthoredProp(sameKindProp)) {
       resolvedModel = 'carbon';
     }
     const res = await desktopRpc.opus.handoff.build({
       cascadeId: cid, dirPath: resolveActiveDirPath(), kind: kind || curProp?.kind || 'review',
-      model: resolvedModel,
+      model: resolvedModel, splitCodeReviewer,
       ...(sameKindProp?.authorOverride === KEY_CODEX_AUTHORED ? { authorOverride: KEY_CODEX_AUTHORED } : {}),
     });
     if (disposed || !res?.ok || !res.swarmPrompt) return false;
@@ -375,7 +383,7 @@ export function createOpusGatePillRuntime({ studioPrefs, openSubagent, isSubagen
     if (enabled && !activeReview && !busy && editorEmpty && rawProp && !rawProp.dismissed) {
       const key = proposalKey(cid, rawProp);
       if (!dismissed.has(key)) {
-        const propModel = resolveProposalReviewerModel(configuredModel, rawProp);
+        const propModel = resolveProposalReviewerModel(configuredModel, rawProp, '', false, getSplitCodeReviewer());
         const live = computeLivePoolState(propModel, quotaState, rawProp);
         const kLbl = kindLabel(rawProp.kind);
         proposal = {
