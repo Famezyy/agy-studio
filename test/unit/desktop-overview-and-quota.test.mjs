@@ -957,7 +957,10 @@ test('Overview sidebar supports drag-and-drop card reordering and Customize Sect
     const dropEv = new dom.window.Event('drop', { bubbles: true, cancelable: true });
     envCard.dispatchEvent(dropEv);
     assert.deepEqual(cardOrder(), ['context', 'environment', 'quota', 'connectors']);
-    assert.deepEqual(JSON.parse(dom.window.localStorage.getItem('ag_claude_ov_order_v1')), ['context', 'environment', 'quota', 'usage', 'connectors']);
+    assert.deepEqual(JSON.parse(dom.window.localStorage.getItem('ag_claude_ov_order_v1')), [
+      'native:artifact', 'context', 'environment', 'quota', 'usage', 'connectors',
+      'native:subagents', 'native:bg-tasks', 'native:uploads',
+    ]);
 
     // Order survives re-render
     ov.renderOverviewPanel(true);
@@ -988,6 +991,122 @@ test('Overview sidebar supports drag-and-drop card reordering and Customize Sect
     settingsHost.appendChild(renderL2Chat(studioPrefs.get(), { modules: { claudeUxContextRing: true } }, { studioPrefs, L: zh => zh, doc }));
     assert.ok(settingsHost.querySelector('[data-ms-key="overviewShowEnvironment"]'));
     assert.ok(settingsHost.querySelector('[data-ms-key="overviewShowContext"]'));
+  } finally {
+    ov.dispose();
+    mq.dispose();
+    studioPrefs.dispose?.();
+    dom.window.close();
+  }
+});
+
+test('Overview unified drag-and-drop reorders native sections (Artifact, Subagents, Background tasks, Uploads) with Studio cards via CSS order', async t => {
+  const dom = new JSDOM(`<!doctype html><html><body>
+    <aside data-testid="overview-panel">
+      <div><span>概览</span></div>
+      <div class="overflow-y-auto" id="ov-scroll">
+        <div id="native-artifact"><span class="agy-hover-label">产物</span><button type="button" data-testid="artifact-row">Plan</button></div>
+        <div id="native-subagents"><button type="button" aria-expanded="true"><span>子 Agent</span><span>1</span></button><div data-testid="subagent-node">Worker</div></div>
+        <div id="native-bg"><button type="button" aria-expanded="false"><span>后台任务</span><span>2</span></button></div>
+        <div id="native-uploads"><button type="button" aria-expanded="false"><span>上传文件</span><span>1</span></button></div>
+      </div>
+    </aside>
+  </body></html>`, { url: 'http://localhost/' });
+  quotaDom(t, dom);
+  const doc = dom.window.document;
+  const rt = createCustomRuntime({ modules: { i18n: true, claudeUxContextRing: true, claudeUxOverviewPanel: true } });
+  const studioPrefs = createStudioPrefsRuntime({ initialPrefs: DEFAULT_STUDIO_PREFS });
+  rt.studioPrefs = studioPrefs;
+  const mq = createMetricsQuotaModule(rt);
+  const ov = createOverviewPanelModule(rt, mq);
+  try {
+    ov.syncOverviewPanel(true);
+    const scroll = doc.getElementById('ov-scroll');
+    const artifact = doc.getElementById('native-artifact');
+    const subagents = doc.getElementById('native-subagents');
+    const bgTasks = doc.getElementById('native-bg');
+    const uploads = doc.getElementById('native-uploads');
+
+    assert.equal(artifact.getAttribute('data-ov-card'), 'native:artifact');
+    assert.equal(subagents.getAttribute('data-ov-card'), 'native:subagents');
+    assert.equal(bgTasks.getAttribute('data-ov-card'), 'native:bg-tasks');
+    assert.equal(uploads.getAttribute('data-ov-card'), 'native:uploads');
+    for (const el of [artifact, subagents, bgTasks, uploads]) {
+      assert.equal(el.getAttribute('draggable'), 'true');
+    }
+
+    const visualOrder = () => {
+      const items = [...scroll.querySelectorAll('[data-ov-card]')].map((el) => ({
+        key: el.getAttribute('data-ov-card'),
+        order: Number(el.style.order || 999),
+      }));
+      items.sort((a, b) => a.order - b.order);
+      return items.map((i) => i.key);
+    };
+
+    assert.deepEqual(visualOrder(), [
+      'native:artifact', 'environment', 'context', 'quota', 'connectors',
+      'native:subagents', 'native:bg-tasks', 'native:uploads',
+    ]);
+
+    // Drag native:subagents above environment (before)
+    const envCard = scroll.querySelector('[data-ov-card="environment"]');
+    envCard.getBoundingClientRect = () => ({ top: 100, height: 80, bottom: 180, left: 0, right: 200, width: 200 });
+    subagents.dispatchEvent(new dom.window.Event('dragstart', { bubbles: true, cancelable: true }));
+    const overEnv = new dom.window.Event('dragover', { bubbles: true, cancelable: true });
+    overEnv.clientY = 110;
+    envCard.dispatchEvent(overEnv);
+    assert.equal(envCard.getAttribute('data-ov-drop'), 'before');
+    envCard.dispatchEvent(new dom.window.Event('drop', { bubbles: true, cancelable: true }));
+
+    assert.deepEqual(visualOrder(), [
+      'native:artifact', 'native:subagents', 'environment', 'context', 'quota', 'connectors',
+      'native:bg-tasks', 'native:uploads',
+    ]);
+
+    // Drag native:uploads above native:artifact (before)
+    artifact.getBoundingClientRect = () => ({ top: 0, height: 60, bottom: 60, left: 0, right: 200, width: 200 });
+    uploads.dispatchEvent(new dom.window.Event('dragstart', { bubbles: true, cancelable: true }));
+    const overArt = new dom.window.Event('dragover', { bubbles: true, cancelable: true });
+    overArt.clientY = 10;
+    artifact.dispatchEvent(overArt);
+    artifact.dispatchEvent(new dom.window.Event('drop', { bubbles: true, cancelable: true }));
+
+    assert.deepEqual(visualOrder(), [
+      'native:uploads', 'native:artifact', 'native:subagents', 'environment', 'context', 'quota', 'connectors',
+      'native:bg-tasks',
+    ]);
+
+    // Verify React DOM order inside scrollBody was NOT mutated (subagents remains before bgTasks & uploads)
+    assert.equal(scroll.children[0], artifact);
+    assert.equal(scroll.children[1], subagents);
+    assert.equal(scroll.children[2], bgTasks);
+    assert.equal(scroll.children[3], uploads);
+
+    // Order survives re-render
+    ov.renderOverviewPanel(true);
+    assert.equal(visualOrder()[0], 'native:uploads');
+    assert.equal(visualOrder()[2], 'native:subagents');
+
+    // Expanding Uploaded files with nested artifact-like rows must NOT misclassify it as Artifact or jump it to top
+    uploads.querySelector('button[aria-expanded]').setAttribute('aria-expanded', 'true');
+    const expandedRow = doc.createElement('button');
+    expandedRow.setAttribute('data-testid', 'artifact-row');
+    expandedRow.textContent = 'upload.png';
+    uploads.appendChild(expandedRow);
+    uploads.style.order = '';
+    ov.syncOverviewPanel(false);
+    assert.equal(uploads.getAttribute('data-ov-card'), 'native:uploads');
+    assert.equal(uploads.hasAttribute('data-ag-ov-native-artifact'), false);
+    assert.equal(uploads.getAttribute('data-ag-ov-native-tail'), '1');
+    assert.equal(uploads.style.order, '1', 'retains its saved order even after React clears inline style');
+
+    // Teardown cleans all injected attributes and inline order on native sections
+    ov.teardownOverviewPanel();
+    for (const el of [artifact, subagents, bgTasks, uploads]) {
+      assert.equal(el.hasAttribute('data-ov-card'), false);
+      assert.equal(el.hasAttribute('draggable'), false);
+      assert.equal(el.style.order, '');
+    }
   } finally {
     ov.dispose();
     mq.dispose();

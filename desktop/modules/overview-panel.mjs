@@ -11,7 +11,7 @@ import { loadJson, saveJson, asList, asText, isArray, isCallable, isFiniteNumber
 import { rpcReady } from '../core/ui-helpers.mjs';
 import { isRemoteCascadeId, toSafeTokenCount } from '../../studio/shared/context-limit.mjs';
 import { createOverviewQuickBar } from './overview-quick-bar.mjs';
-import { createOverviewLayoutController } from './overview-layout.mjs';
+import { createOverviewLayoutController, resolveNativeCardKey } from './overview-layout.mjs';
 import { contextMessage, quotaLabels, sortBuckets } from './quota-popover.mjs';
 import { desktopRpc } from '../../studio/shared/rpc-client.mjs';
 import { createDomKit } from '../../studio/shared/dom-kit.mjs';
@@ -662,7 +662,7 @@ export function createOverviewPanelModule(rt, metricsQuota) {
       existingConn.replaceWith(buildConnCard());
       dispatchedRender = true;
     }
-    layout.applyCardOrder(sectionsEl);
+    layout.applyCardOrder(sectionsEl, sectionsEl.parentElement);
     lastOverviewSectionsEl = sectionsEl;
     lastCardSigs = nextCardSigs;
     if (dispatchedRender && isCallable(window.dispatchEvent) && typeof CustomEvent === 'function') {
@@ -672,9 +672,10 @@ export function createOverviewPanelModule(rt, metricsQuota) {
 
   function isNativeArtifactOverviewBlock(el) {
     if (!el || !el.querySelector) return false;
-    if (findOne(el, '[data-testid="artifact-row"], [data-testid*="artifact"]')) return true;
-    const hdrLbl = findOne(el, 'span.agy-hover-label'), txt = hdrLbl ? trimText(hdrLbl.textContent) : '';
-    return /^(?:artifacts?|产物)$/i.test(txt);
+    const hdrEl = findOne(el, 'button[aria-expanded]:first-child > span:first-of-type, span.agy-hover-label');
+    const hdrTxt = hdrEl ? trimText(hdrEl.textContent) : '';
+    if (hdrTxt) return /^(?:artifacts?|产物)$/i.test(hdrTxt);
+    return Boolean(findOne(el, '[data-testid="artifact-row"], [data-testid*="artifact"]'));
   }
 
   const OV_LIVE_POLL_MS = 12000;
@@ -722,21 +723,32 @@ export function createOverviewPanelModule(rt, metricsQuota) {
         setAttr(child, ATTR_AG_OV_SHORTCUTS, '1');
         if (hasAttr(child, ATTR_AG_OV_NATIVE_ARTIFACT)) dropAttr(child, ATTR_AG_OV_NATIVE_ARTIFACT);
         if (hasAttr(child, ATTR_AG_OV_NATIVE_TAIL)) dropAttr(child, ATTR_AG_OV_NATIVE_TAIL);
+        if (hasAttr(child, 'data-ov-card')) dropAttr(child, 'data-ov-card');
+        if (hasAttr(child, 'draggable')) dropAttr(child, 'draggable');
+        if (child.style?.order) child.style.order = '';
       } else if (isNativeArtifactOverviewBlock(child)) {
         setAttr(child, ATTR_AG_OV_NATIVE_ARTIFACT, '1');
         if (hasAttr(child, ATTR_AG_OV_SHORTCUTS)) dropAttr(child, ATTR_AG_OV_SHORTCUTS);
         if (hasAttr(child, ATTR_AG_OV_NATIVE_TAIL)) dropAttr(child, ATTR_AG_OV_NATIVE_TAIL);
+        const key = resolveNativeCardKey(child, true);
+        if (key) { setAttr(child, 'data-ov-card', key); setAttr(child, 'draggable', 'true'); }
       } else {
         setAttr(child, ATTR_AG_OV_NATIVE_TAIL, '1');
         if (hasAttr(child, ATTR_AG_OV_SHORTCUTS)) dropAttr(child, ATTR_AG_OV_SHORTCUTS);
         if (hasAttr(child, ATTR_AG_OV_NATIVE_ARTIFACT)) dropAttr(child, ATTR_AG_OV_NATIVE_ARTIFACT);
+        const key = resolveNativeCardKey(child, false);
+        if (key) { setAttr(child, 'data-ov-card', key); setAttr(child, 'draggable', 'true'); }
+        else {
+          if (hasAttr(child, 'data-ov-card')) dropAttr(child, 'data-ov-card');
+          if (hasAttr(child, 'draggable')) dropAttr(child, 'draggable');
+        }
       }
     }
     if (!sectionsEl) {
       sectionsEl = newElement('div', { id: UI_AG_CLAUDE_OV_SECTIONS, [ATTR_AG_I18N_IGNORE]: '1' });
       bindEvent(sectionsEl, 'click', onOverviewSectionsClick);
-      layout.bindSectionsDrag(sectionsEl);
     }
+    layout.bindSectionsDrag(scrollBody);
     if (scrollBody.lastElementChild !== sectionsEl) appendNode(scrollBody, sectionsEl);
     quickBar.sync(scrollBody, sectionsEl, getActiveCascadeId(), force);
     ensureOverviewMinuteTicker();
@@ -746,6 +758,7 @@ export function createOverviewPanelModule(rt, metricsQuota) {
       if (discoverQuotaService(false)) fetchQuotaSummary(true);
     }
     renderOverviewPanel(force);
+    layout.applyCardOrder(sectionsEl, scrollBody);
     layout.syncCustomizePopover();
   }
 
@@ -764,8 +777,15 @@ export function createOverviewPanelModule(rt, metricsQuota) {
     if (sectionsEl) sectionsEl.remove();
     pageElements('[data-ag-ov-enhanced]').forEach((el) => dropAttr(el, ATTR_AG_OV_ENHANCED));
     pageElements('[data-ag-ov-shortcuts]').forEach((el) => dropAttr(el, ATTR_AG_OV_SHORTCUTS));
-    pageElements('[data-ag-ov-native-artifact]').forEach((el) => dropAttr(el, ATTR_AG_OV_NATIVE_ARTIFACT));
-    pageElements('[data-ag-ov-native-tail]').forEach((el) => dropAttr(el, ATTR_AG_OV_NATIVE_TAIL));
+    pageElements('[data-ag-ov-native-artifact], [data-ag-ov-native-tail]').forEach((el) => {
+      dropAttr(el, ATTR_AG_OV_NATIVE_ARTIFACT);
+      dropAttr(el, ATTR_AG_OV_NATIVE_TAIL);
+      dropAttr(el, 'data-ov-card');
+      dropAttr(el, 'draggable');
+      dropAttr(el, 'data-ov-drop');
+      el.classList?.remove?.('is-dragging');
+      if (el.style?.order) el.style.order = '';
+    });
   }
 
   function dispose() {

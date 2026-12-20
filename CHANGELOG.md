@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.8.9] - 2026-12-20
+
+UX polish release unifying Overview sidebar drag-and-drop sorting across both AGY Studio cards and native Antigravity sections (Artifacts, Subagents, Background tasks, Uploaded files) via React-safe CSS `order`, preventing expanded Uploaded files from jumping to the top, and matching native Customize Sections item colors via live style sampling.
+
+### Added
+- **[desktop] Unified Overview drag-and-drop across Studio and native sections (`desktop/modules/{overview-layout,overview-panel,overview-usage}.mjs`, `studio/styles/overview-panel.css`, `test/unit/desktop-overview-and-quota.test.mjs`)**: Promoted `#ag-claude-ov-sections` to `display: contents`, lifted drag listeners onto the Overview scroll container, assigned stable `native:*` keys (`native:artifact`, `native:subagents`, `native:bg-tasks`, `native:uploads`, etc.), and applied unified inline CSS `order` so native and Studio cards reorder freely together without mutating React DOM order.
+
+### Fixed
+- **[desktop] Prevent expanded Uploaded files from jumping to the top (`desktop/modules/overview-panel.mjs`, `test/unit/desktop-overview-and-quota.test.mjs`)**: Prioritized section header text in `isNativeArtifactOverviewBlock()` so non-Artifact sections whose expanded rows reuse `[data-testid*="artifact"]` are never misclassified as `native:artifact`, and enforced `layout.applyCardOrder()` on every `syncOverviewPanel()` pass.
+- **[desktop] Exact color parity in Customize Sections popover (`desktop/modules/overview-layout.mjs`, `studio/styles/overview-panel.css`)**: Sampled computed `color` and `opacity` directly from resting native checked/unchecked items in the same popover (`--ag-ov-cust-checked`, `--ag-ov-cust-unchecked`) so injected **Environment** and **Context** items match native shades identically across themes.
+
 ## [2.8.8] - 2026-12-20
 
 Hotfix release restoring `model: flash` on the `maga-fleet` `scout` subagent after verifying that Antigravity's agent YAML schema only accepts built-in tier aliases (`flash` / `pro` / `inherit`) and rejects concrete model IDs.

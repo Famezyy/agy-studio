@@ -19,7 +19,7 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="overview-pan
   --ag-ov-muted: #989790; --ag-ov-cursor: var(--ag-ov-fg);
 }
 [data-testid="overview-panel"][data-ag-ov-enhanced="1"] { contain: style; }
-#ag-claude-ov-sections { contain: layout style; }
+#ag-claude-ov-sections { display: contents; }
 [data-testid="overview-panel"][data-ag-ov-enhanced="1"] > div.overflow-y-auto {
   scrollbar-width: thin; scrollbar-color: rgba(128, 128, 124, 0.28) transparent;
 }
@@ -127,16 +127,17 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="overview-pan
   background-color: var(--ag-ov-card); overflow: hidden; box-sizing: border-box;
 }
 [data-testid="overview-panel"][data-ag-ov-enhanced="1"] #ag-claude-ov-sections {
-  order: 2; flex-shrink: 0; display: flex; flex-direction: column;
-  gap: 8px; padding: 2px 8px 8px; color: var(--ag-ov-fg); font-size: 12px;
-  line-height: 1.45; box-sizing: border-box;
+  display: contents;
 }
-[data-testid="overview-panel"][data-ag-ov-enhanced="1"] #ag-claude-ov-sections,
+[data-testid="overview-panel"][data-ag-ov-enhanced="1"] #ag-claude-ov-sections > .ag-ov-card {
+  order: 20; flex-shrink: 0; margin: 0 8px 8px; contain: layout style;
+  color: var(--ag-ov-fg); font-size: 12px; line-height: 1.45; box-sizing: border-box;
+}
 [data-testid="overview-panel"][data-ag-ov-enhanced="1"] #ag-claude-ov-sections :is(div, span, button) {
   font-family: var(--font-sans);
 }
 [data-testid="overview-panel"][data-ag-ov-enhanced="1"] [data-ag-ov-native-tail="1"]:not(:empty) {
-  order: 3; flex-shrink: 0; margin: 0 8px 8px; padding: 0;
+  order: 90; flex-shrink: 0; margin: 0 8px 8px; padding: 0;
   border: 1px solid var(--ag-ov-border); border-radius: 10px;
   background-color: var(--ag-ov-card); overflow: hidden; box-sizing: border-box;
 }
@@ -421,20 +422,20 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="overview-pan
   border-color: rgba(220, 38, 38, 0.52);
 }
 
-/* Drag-to-reorder collapsible cards */
-#ag-claude-ov-sections .ag-ov-card[draggable="true"] > .ag-ov-card-hdr {
+/* Drag-to-reorder collapsible cards (Studio & native Overview sections) */
+[data-testid="overview-panel"][data-ag-ov-enhanced="1"] [data-ov-card][draggable="true"] > :is(.ag-ov-card-hdr, button[aria-expanded]:first-child) {
   cursor: grab;
 }
-#ag-claude-ov-sections .ag-ov-card.is-dragging {
+[data-testid="overview-panel"][data-ag-ov-enhanced="1"] [data-ov-card].is-dragging {
   opacity: 0.45;
 }
-#ag-claude-ov-sections .ag-ov-card.is-dragging > .ag-ov-card-hdr {
+[data-testid="overview-panel"][data-ag-ov-enhanced="1"] [data-ov-card].is-dragging > :is(.ag-ov-card-hdr, button[aria-expanded]:first-child) {
   cursor: grabbing;
 }
-#ag-claude-ov-sections .ag-ov-card[data-ov-drop="before"] {
+[data-testid="overview-panel"][data-ag-ov-enhanced="1"] [data-ov-card][data-ov-drop="before"] {
   box-shadow: 0 -2px 0 0 var(--ag-ov-blue, #2F75C3);
 }
-#ag-claude-ov-sections .ag-ov-card[data-ov-drop="after"] {
+[data-testid="overview-panel"][data-ag-ov-enhanced="1"] [data-ov-card][data-ov-drop="after"] {
   box-shadow: 0 2px 0 0 var(--ag-ov-blue, #2F75C3);
 }
 
@@ -449,14 +450,17 @@ button.ag-ov-customize-item.is-fallback {
   padding: 5px 8px; border-radius: 6px; font: inherit; font-size: 12.5px;
 }
 button.ag-ov-customize-item[aria-checked="true"] {
-  color: var(--foreground, #ECECE8);
+  color: var(--ag-ov-cust-checked, var(--foreground, #ECECE8));
+  opacity: var(--ag-ov-cust-checked-opacity, 1);
 }
 button.ag-ov-customize-item[aria-checked="false"] {
-  color: var(--muted-foreground, #989790);
+  color: var(--ag-ov-cust-unchecked, var(--muted-foreground, #989790));
+  opacity: var(--ag-ov-cust-unchecked-opacity, 1);
 }
 button.ag-ov-customize-item:hover {
   background-color: var(--accent, rgba(128, 128, 124, 0.18));
-  color: var(--accent-foreground, var(--foreground, inherit));
+  color: var(--accent-foreground, var(--ag-ov-cust-checked, var(--foreground, inherit)));
+  opacity: 1;
 }
 button.ag-ov-customize-item .ag-ov-customize-check-wrap {
   display: inline-flex; align-items: center; justify-content: center;

@@ -121,6 +121,7 @@ export function createOverviewUsageRuntime({ motionThemes, studioPrefs } = {}) {
     const rawOrder = loadJson('ag_claude_ov_order_v1');
     if (Array.isArray(rawOrder) && rawOrder.includes('usage')) {
       const idx = rawOrder.indexOf('usage');
+      el.style.order = String(idx + 1);
       let nextSibling = null;
       for (let i = idx + 1; i < rawOrder.length; i++) {
         const candidate = findOne(sections, `:scope > [data-ov-card="${rawOrder[i]}"]`);
