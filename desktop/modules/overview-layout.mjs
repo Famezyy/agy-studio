@@ -4,7 +4,7 @@
  */
 import {
   appendNode, bindEvent, dropAttr, elementById, findOne, nearest, pageElements, readAttr, stopEvent, unbindEvent,
-  writeAttr, ATTR_AG_I18N_IGNORE, ATTR_ARIA_HIDDEN, UI_AG_CLAUDE_OV_SECTIONS,
+  writeAttr, strokeSvg, ATTR_AG_I18N_IGNORE, ATTR_ARIA_HIDDEN, UI_AG_CLAUDE_OV_SECTIONS,
 } from '../core/dom.mjs';
 import { isArray, loadJson, saveJson, trimText } from '../core/env.mjs';
 import { createDomKit } from '../../studio/shared/dom-kit.mjs';
@@ -199,44 +199,60 @@ export function createOverviewLayoutController(rt, { onLayoutChange }) {
     const showEnv = isCardVisible('environment');
     const showCtx = isCardVisible('context');
     const sig = `${FEAT.i18n ? 'zh' : 'en'}|${showEnv ? 1 : 0}|${showCtx ? 1 : 0}`;
-    let ext = findOne(popover, '.ag-ov-customize-ext');
-    if (ext && readAttr(ext, ATTR_RENDER_SIG) === sig) return;
+    const existingEnv = findOne(popover, '[data-ag-ov-vis-toggle="environment"]');
+    const existingCtx = findOne(popover, '[data-ag-ov-vis-toggle="context"]');
+    if (existingEnv && existingCtx && readAttr(existingEnv, ATTR_RENDER_SIG) === sig) return;
+
+    const nativeItems = Array.from(popover.querySelectorAll('button, [role="menuitemcheckbox"], [role="option"], [role="checkbox"]'))
+      .filter((el) => !el.hasAttribute('data-ag-ov-vis-toggle'));
+    const sampleNative = nativeItems[0] || null;
+    const hostList = sampleNative?.parentElement || popover;
+    const checkOnRight = Boolean(
+      sampleNative &&
+      (sampleNative.lastElementChild?.tagName?.toLowerCase() === 'svg' || sampleNative.lastElementChild?.querySelector?.('svg')) &&
+      !(sampleNative.firstElementChild?.tagName?.toLowerCase() === 'svg' || sampleNative.firstElementChild?.querySelector?.('svg'))
+    );
+    const baseCls = sampleNative?.className && typeof sampleNative.className === 'string'
+      ? `${sampleNative.className} ag-ov-customize-item`
+      : 'ag-ov-customize-item';
     const doc = popover.ownerDocument || document;
     const { h: kh } = createDomKit(doc);
-    const makeRow = (key, label, checked) =>
-      kh('button', {
-        type: 'button',
-        role: 'switch',
-        className: 'ag-ov-customize-row',
-        'aria-checked': checked ? 'true' : 'false',
-        'data-ag-ov-vis-toggle': key,
-      }, kh('span', null, label), kh('span', { className: 'ag-ov-toggle-pill', 'aria-hidden': 'true' }));
-    if (!ext) {
-      ext = kh('div', { className: 'ag-ov-customize-ext', 'data-maga-own': '1', [ATTR_AG_I18N_IGNORE]: '1' });
-      bindEvent(ext, 'click', (e) => {
-        const btn = nearest(e.target, '[data-ag-ov-vis-toggle]');
-        if (!btn) return;
-        stopEvent(e);
-        const key = readAttr(btn, 'data-ag-ov-vis-toggle');
-        if (key === 'environment' || key === 'context') setCardVisible(key, !isCardVisible(key));
-      });
-      ext.append(
-        makeRow('environment', L('工作环境', 'Environment'), showEnv),
-        makeRow('context', L('上下文', 'Context'), showCtx),
-      );
-      appendNode(popover, ext);
-    } else {
-      const updateRow = (key, label, checked) => {
-        const btn = findOne(ext, `[data-ag-ov-vis-toggle="${key}"]`);
-        if (!btn) return;
-        writeAttr(btn, 'aria-checked', checked ? 'true' : 'false');
-        const lbl = btn.firstElementChild;
+
+    const makeCheckIcon = () =>
+      strokeSvg(14, ['M3 8.2l3.2 3.2L13 4.6'], { class: 'ag-ov-customize-check', 'stroke-width': '2' }, '0 0 16 16', doc);
+
+    const upsertRow = (existingBtn, key, label, checked) => {
+      if (existingBtn) {
+        writeAttr(existingBtn, 'aria-checked', checked ? 'true' : 'false');
+        writeAttr(existingBtn, 'data-state', checked ? 'checked' : 'unchecked');
+        writeAttr(existingBtn, ATTR_RENDER_SIG, sig);
+        const lbl = findOne(existingBtn, '.ag-ov-customize-lbl');
         if (lbl && lbl.textContent !== label) lbl.textContent = label;
-      };
-      updateRow('environment', L('工作环境', 'Environment'), showEnv);
-      updateRow('context', L('上下文', 'Context'), showCtx);
-    }
-    writeAttr(ext, ATTR_RENDER_SIG, sig);
+        return existingBtn;
+      }
+      const lblEl = kh('span', { className: 'ag-ov-customize-lbl' }, label);
+      const checkWrap = kh('span', { className: 'ag-ov-customize-check-wrap', 'aria-hidden': 'true' }, makeCheckIcon());
+      const btn = kh('button', {
+        type: 'button',
+        role: 'menuitemcheckbox',
+        className: checkOnRight ? `${baseCls} is-check-right` : baseCls,
+        'aria-checked': checked ? 'true' : 'false',
+        'data-state': checked ? 'checked' : 'unchecked',
+        'data-ag-ov-vis-toggle': key,
+        'data-maga-own': '1',
+        [ATTR_AG_I18N_IGNORE]: '1',
+        [ATTR_RENDER_SIG]: sig,
+      }, ...(checkOnRight ? [lblEl, checkWrap] : [checkWrap, lblEl]));
+      bindEvent(btn, 'click', (e) => {
+        stopEvent(e);
+        setCardVisible(key, !isCardVisible(key));
+      });
+      appendNode(hostList, btn);
+      return btn;
+    };
+
+    upsertRow(existingEnv, 'environment', L('工作环境', 'Environment'), showEnv);
+    upsertRow(existingCtx, 'context', L('上下文', 'Context'), showCtx);
   }
 
   function onDocumentClickForCustomize(e) {
@@ -253,7 +269,7 @@ export function createOverviewLayoutController(rt, { onLayoutChange }) {
   function teardown() {
     if (customizeTimer) { cancelLater(customizeTimer); customizeTimer = 0; }
     dragCardKey = '';
-    pageElements('.ag-ov-customize-ext').forEach((el) => el.remove());
+    pageElements('[data-ag-ov-vis-toggle]').forEach((el) => el.remove());
   }
 
   function dispose() {

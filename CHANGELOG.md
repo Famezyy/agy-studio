@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.8.4] - 2026-12-20
+
+UI polish release integrating **Environment** (`工作环境`) and **Context** (`上下文`) toggles natively into Antigravity's **Customize Sections** (`自定义显示模块`) checkbox list.
+
+### Changed
+- **[desktop] Native checkbox menu items in Overview Customize Sections (`desktop/modules/overview-layout.mjs`, `studio/styles/overview-panel.css`)**: Replaced the separate toggle-switch section with native-styled `menuitemcheckbox` checkmark rows appended directly into the existing Customize Sections list, inheriting host menu item classes and matching native checkmark alignment.
+
 ## [2.8.3] - 2026-12-20
 
 UX enhancement release for the right **Overview** sidebar: adds drag-and-drop card reordering with persistence, removes GPT/Codex quota pools from the `Antigravity` quota card, and adds **Environment** (`工作环境`) and **Context** (`上下文`) visibility toggles to both Antigravity's native **Customize Sections** (`自定义显示模块`) popover and AGY Studio Settings.
