@@ -62,11 +62,11 @@ test('pure helpers: compareSemver, parseSha256File, isAllowedDownloadUrl, parseR
   equal(workerMod.parseSha256File('a'.repeat(64) + '  agy-studio-v1.7.0-macos.tar.gz\n', 'agy-studio-v1.7.0-macos.tar.gz'), 'a'.repeat(64));
   equal(workerMod.parseSha256File('b'.repeat(64) + '  other.zip\n', 'agy-studio-v1.7.0-macos.tar.gz'), null);
   equal(workerMod.parseSha256File('C'.repeat(64) + '\n', 'any.zip'), 'c'.repeat(64));
-  equal(workerMod.isAllowedDownloadUrl('https://github.com/LiWithDream/agy-studio/releases/download/v1.7.0/agy-studio-v1.7.0-macos.tar.gz', { initial: true }),
+  equal(workerMod.isAllowedDownloadUrl('https://github.com/Famezyy/agy-studio/releases/download/v1.7.0/agy-studio-v1.7.0-macos.tar.gz', { initial: true }),
     true);
   equal(workerMod.isAllowedDownloadUrl('https://objects.githubusercontent.com/github-production-release-asset/123', { initial: false }), true);
   equal(workerMod.isAllowedDownloadUrl('https://github.com/evil/repo/releases/download/v1/a.tar.gz', { initial: true }), false);
-  equal(workerMod.isAllowedDownloadUrl('http://github.com/LiWithDream/agy-studio/releases/download/v1/a.tar.gz', { initial: true }), false);
+  equal(workerMod.isAllowedDownloadUrl('http://github.com/Famezyy/agy-studio/releases/download/v1/a.tar.gz', { initial: true }), false);
   equal(workerMod.isAllowedDownloadUrl('https://evil.example.com/payload.tar.gz', { initial: false }), false);
   const notes = serviceMod.parseReleaseNotesSummary('## Added\n- **Fast** update (`update-service.mjs`)\n- [Docs](https://example.com) link\n---\n1. Third item\n',
     2);
@@ -143,10 +143,10 @@ test('checkStudioUpdate handles stable/prebuilt, caching, rate-limit git ls-remo
     const okFetch = async () => {
       fetchCalls += 1;
       return { ok: true, status: 200, json: async () => ({ tag_name: 'v1.7.0', draft: false, prerelease: false,
-        html_url: 'https://github.com/LiWithDream/agy-studio/releases/tag/v1.7.0', published_at: '2026-11-28T12:00:00Z',
+        html_url: 'https://github.com/Famezyy/agy-studio/releases/tag/v1.7.0', published_at: '2026-11-28T12:00:00Z',
         body: '## Added\n- Self-update support\n- Windows parity', assets: [{ name: 'agy-studio-v1.7.0-windows.zip',
-        browser_download_url: 'https://github.com/LiWithDream/agy-studio/releases/download/v1.7.0/agy-studio-v1.7.0-windows.zip' }, {
-        name: 'agy-studio-v1.7.0-windows.zip.sha256', browser_download_url: 'https://github.com/LiWithDream/agy-studio/releases/download/v1.7.0/agy-studio-v1.7.0-windows.zip.sha256' }] }) };
+        browser_download_url: 'https://github.com/Famezyy/agy-studio/releases/download/v1.7.0/agy-studio-v1.7.0-windows.zip' }, {
+        name: 'agy-studio-v1.7.0-windows.zip.sha256', browser_download_url: 'https://github.com/Famezyy/agy-studio/releases/download/v1.7.0/agy-studio-v1.7.0-windows.zip.sha256' }] }) };
     };
     let clock = 10000;
     const first = await serviceMod.checkStudioUpdate({}, { repoRoot: prebuiltWin, stateDir, platform: 'win32', fetchImpl: okFetch, now: () => clock,
@@ -194,7 +194,7 @@ test('update-worker prebuilt flow: verifies SHA-256 over redirect, swaps atomica
     const newTree = join(stageSrc, 'agy-studio-v1.7.0-macos'); createFakeRepoFiles(newTree, { version: '1.7.0', prebuilt: true });
     const archivePath = join(stageSrc, 'agy-studio-v1.7.0-macos.tar.gz'); createTarGzArchive(stageSrc, 'agy-studio-v1.7.0-macos', archivePath);
     const archiveBuf = fs.readFileSync(archivePath), validSha = crypto.createHash('sha256').update(archiveBuf).digest('hex');
-    const archiveUrl = 'https://github.com/LiWithDream/agy-studio/releases/download/v1.7.0/agy-studio-v1.7.0-macos.tar.gz';
+    const archiveUrl = 'https://github.com/Famezyy/agy-studio/releases/download/v1.7.0/agy-studio-v1.7.0-macos.tar.gz';
     const shaUrl = `${archiveUrl}.sha256`;
     const mockFetch = async (url) => {
       if (url === archiveUrl) {
@@ -240,7 +240,7 @@ test('update-worker prebuilt flow: verifies SHA-256 over redirect, swaps atomica
     equal(installCall.env.MAGA_USE_PREBUILT, '1'); equal(installCall.args.some((arg) => ['--no-rules', '--with-rules'].includes(arg)), false);
     equal(fs.existsSync(join(tmp, `.agy-studio-bak-job-ok`)), false);
     const winRepo = join(tmp, 'win-install-root'); createFakeRepoFiles(winRepo, { version: '1.6.0', prebuilt: true });
-    const winArchiveUrl = 'https://github.com/LiWithDream/agy-studio/releases/download/v1.7.0/agy-studio-v1.7.0-windows.zip';
+    const winArchiveUrl = 'https://github.com/Famezyy/agy-studio/releases/download/v1.7.0/agy-studio-v1.7.0-windows.zip';
     const winShaUrl = `${winArchiveUrl}.sha256`, winZipBytes = Buffer.from('PK-FAKE-ZIP-BYTES');
     const winZipSha = crypto.createHash('sha256').update(winZipBytes).digest('hex'), winCalls = [];
     const winFetch = async (url) => {
@@ -355,9 +355,9 @@ test('startStudioUpdate enforces single-flight lock, defers fastIoRulesEnabled t
   const tmpWorkerDir = join(tmp, 'wtmp'), repoRoot = join(tmp, 'prebuilt'); ensureDir(join(homeDir, '.gemini')); ensureDir(stateDir);
   createFakeRepoFiles(repoRoot, { version: '1.6.0', prebuilt: true }); writeJson(join(stateDir, 'studio-prefs.json'), { fastIoRulesEnabled: false });
   const fetchNew = async () => ({ ok: true, status: 200, json: async () => ({ tag_name: 'v1.7.0', draft: false, prerelease: false,
-    html_url: 'https://github.com/LiWithDream/agy-studio/releases/tag/v1.7.0', body: '- Improved update flow', assets: [{ name: 'agy-studio-v1.7.0-macos.tar.gz',
-    browser_download_url: 'https://github.com/LiWithDream/agy-studio/releases/download/v1.7.0/agy-studio-v1.7.0-macos.tar.gz' }, {
-    name: 'agy-studio-v1.7.0-macos.tar.gz.sha256', browser_download_url: 'https://github.com/LiWithDream/agy-studio/releases/download/v1.7.0/agy-studio-v1.7.0-macos.tar.gz.sha256' }] }) });
+    html_url: 'https://github.com/Famezyy/agy-studio/releases/tag/v1.7.0', body: '- Improved update flow', assets: [{ name: 'agy-studio-v1.7.0-macos.tar.gz',
+    browser_download_url: 'https://github.com/Famezyy/agy-studio/releases/download/v1.7.0/agy-studio-v1.7.0-macos.tar.gz' }, {
+    name: 'agy-studio-v1.7.0-macos.tar.gz.sha256', browser_download_url: 'https://github.com/Famezyy/agy-studio/releases/download/v1.7.0/agy-studio-v1.7.0-macos.tar.gz.sha256' }] }) });
   const spawned = [];
   const spawnMock = (bin, args, opts) => { spawned.push({ bin, args, opts }); return { pid: 999991, unref: () => {} }; };
   let alive = true;
@@ -384,11 +384,11 @@ test('Settings UI update-view & update-events: XSS escape, inline confirm flow, 
   try {
     const L = (zh, en) => en;
     const state = { resetArmed: false, updateArmed: false, updateVersionInfo: { ok: true, local: { version: '1.6.0', channel: 'prebuilt', platform: 'darwin' },
-      eligibility: { canSelfUpdate: true, blockReason: null }, manualCommand: 'curl -fsSL https://raw.githubusercontent.com/LiWithDream/agy-studio/main/install.sh | bash' },
+      eligibility: { canSelfUpdate: true, blockReason: null }, manualCommand: 'curl -fsSL https://raw.githubusercontent.com/Famezyy/agy-studio/main/install.sh | bash' },
       updateCheck: { ok: true, local: { version: '1.6.0', channel: 'prebuilt', platform: 'darwin' }, eligibility: { canSelfUpdate: true, blockReason: null },
-      manualCommand: 'curl -fsSL https://raw.githubusercontent.com/LiWithDream/agy-studio/main/install.sh | bash', check: { channel: 'prebuilt',
+      manualCommand: 'curl -fsSL https://raw.githubusercontent.com/Famezyy/agy-studio/main/install.sh | bash', check: { channel: 'prebuilt',
       updateAvailable: true, latestVersion: '1.7.0', latestTag: 'v1.7.0', notes: ['<img src=x onerror=alert(1)> safe note'],
-      releasePageUrl: 'https://github.com/LiWithDream/agy-studio/releases/tag/v1.7.0' } }, updateJob: null, updateChecking: false, updatePollTimer: 0,
+      releasePageUrl: 'https://github.com/Famezyy/agy-studio/releases/tag/v1.7.0' } }, updateJob: null, updateChecking: false, updatePollTimer: 0,
       updateDisconnectCount: 0 };
     const l1Host = dom.window.document.createElement('div');
     l1Host.appendChild(viewsMod.renderL1({ customizeModelList: false, hiddenModels: [], hideThinkingProse: false, overviewUsageEnabled: true,
@@ -453,7 +453,7 @@ test('update-worker prebuilt rename failure recovery: restarts daemon on first-r
     const newTree = join(stageSrc, 'agy-studio-v1.7.1-macos'); createFakeRepoFiles(newTree, { version: '1.7.1', prebuilt: true });
     const archivePath = join(stageSrc, 'agy-studio-v1.7.1-macos.tar.gz'); createTarGzArchive(stageSrc, 'agy-studio-v1.7.1-macos', archivePath);
     const archiveBuf = fs.readFileSync(archivePath), validSha = crypto.createHash('sha256').update(archiveBuf).digest('hex');
-    const archiveUrl = 'https://github.com/LiWithDream/agy-studio/releases/download/v1.7.1/agy-studio-v1.7.1-macos.tar.gz';
+    const archiveUrl = 'https://github.com/Famezyy/agy-studio/releases/download/v1.7.1/agy-studio-v1.7.1-macos.tar.gz';
     const shaUrl = `${archiveUrl}.sha256`;
     const okFetch = async (url) => {
       if (url === archiveUrl) return { status: 200, ok: true, arrayBuffer: async () => archiveBuf };
@@ -524,9 +524,9 @@ test('startStudioUpdate omits rule overrides so live studio-prefs.json wins at i
   const tmp = makeTempDir('maga-upd-fastio-'), homeDir = join(tmp, 'home'), stateDir = join(tmp, 'state');
   const tmpWorkerDir = join(tmp, 'wtmp'), repoRoot = join(tmp, 'prebuilt'); ensureDir(join(homeDir, '.gemini')); ensureDir(stateDir);
   fs.writeFileSync(join(homeDir, '.gemini', 'AGENTS.md'), '# Personal rules only\n'); createFakeRepoFiles(repoRoot, { version: '1.6.0', prebuilt: true });
-  const dlBase = 'https://github.com/LiWithDream/agy-studio/releases/download/v1.7.0';
+  const dlBase = 'https://github.com/Famezyy/agy-studio/releases/download/v1.7.0';
   const fetchNew = async () => ({ ok: true, status: 200, json: async () => ({ tag_name: 'v1.7.0', draft: false, prerelease: false,
-    html_url: 'https://github.com/LiWithDream/agy-studio/releases/tag/v1.7.0', body: '- Fast IO plugin preservation', assets: [{
+    html_url: 'https://github.com/Famezyy/agy-studio/releases/tag/v1.7.0', body: '- Fast IO plugin preservation', assets: [{
     name: 'agy-studio-v1.7.0-macos.tar.gz', browser_download_url: `${dlBase}/agy-studio-v1.7.0-macos.tar.gz` }, { name: 'agy-studio-v1.7.0-macos.tar.gz.sha256',
     browser_download_url: `${dlBase}/agy-studio-v1.7.0-macos.tar.gz.sha256` }] }) });
   const runStart = async (nowVal, subDir, prefsObj) => {
@@ -555,7 +555,7 @@ test('update-worker win32 prebuilt bypasses ANSI tar.exe on non-ASCII paths and 
   const winRepo = join(unicodeRoot, 'install-root'); ensureDir(stateDir); ensureDir(dlTmp);
   try {
     createFakeRepoFiles(winRepo, { version: '1.6.0', prebuilt: true });
-    const winArchiveUrl = 'https://github.com/LiWithDream/agy-studio/releases/download/v1.7.0/agy-studio-v1.7.0-windows.zip';
+    const winArchiveUrl = 'https://github.com/Famezyy/agy-studio/releases/download/v1.7.0/agy-studio-v1.7.0-windows.zip';
     const winShaUrl = `${winArchiveUrl}.sha256`, winZipBytes = Buffer.from('PK-UNICODE-ZIP');
     const winZipSha = crypto.createHash('sha256').update(winZipBytes).digest('hex'), calls = [];
     const mockFetch = async (url) => {

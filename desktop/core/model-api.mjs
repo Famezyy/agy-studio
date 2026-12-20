@@ -159,7 +159,7 @@ export function createModelApi(rt) {
       const idMatch = asText(o.modelId).match(/^gemini-pro-orchestrator-(.+)$/i);
       if (idMatch && idMatch[1]) advertisedTokens.add(idMatch[1].trim().toLowerCase());
     }
-    const isStrictLightExecutor = (o) => /\b(hydrogen|flash|sonnet|gpt-oss)\b/i.test(`${o.modelId || ''} ${o.label || ''}`);
+    const isStrictLightExecutor = (o) => /\b(helium|flash|sonnet|gpt-oss)\b/i.test(`${o.modelId || ''} ${o.label || ''}`);
     const isAdvertisedPlanner = (o) => {
       const hay = `${o.modelId || ''} ${o.label || ''}`.toLowerCase();
       if (/\bopus\b/.test(hay)) return true;

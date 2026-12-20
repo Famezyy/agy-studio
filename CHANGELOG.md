@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.8.1] - 2026-12-20
+
+Maintenance release pointing self-update, installation scripts, and documentation links to `Famezyy/agy-studio`, and migrating Hydrogen model references and standalone defaults to `Gemini Helium`.
+
+### Changed
+- **[cross] Fork repository & docs alignment**: Redirected default self-update (`update-service.mjs`, `update-worker.mjs`, `update-view.mjs`), installer (`install.sh`, `install.ps1`, `core/install/paths.mjs`), Windows smoke script, and EN/ZH README/INSTALL/VitePress documentation links to `Famezyy/agy-studio`.
+- **[cross] Migrate Hydrogen references to `Gemini Helium`**: Switched the default standalone new-chat model (`newChatStandaloneModel`) to `gemini-helium-high`, updated managed plugin rules/skills/guards (`maga-fleet`, `maga-auto-compact`, `maga-opus-gate`), executor/handoff/PWA model rules, Settings fallback/preview lists, i18n strings, and test suites from Hydrogen to Helium while preserving capsule theme palettes.
+
 ## [2.8.0] - 2026-12-19
 
 Feature and reliability release for **AGY Studio**, verified against Antigravity Desktop `2.41.1` (`2.33–2.41`): introduces the **cross-device Projects Workbench & restored native sidebar**, **Unified Automation Broker (`maga-browser` + `maga-computer-use`)**, **dedicated `Gemini Helium` superfluid physics engine**, **Project Page Markdown doc editor, pure-MD memory index & anchor curation (retiring `rule_propose` and floating proposal bars)**, **`dev` → `main` dual-OS integration workflow with mechanical `dev:land` gate and silent Windows Auto-Smoke runner**, and **scope-aware default models, flattened 7-category Settings, and `80%` `Stop`-only Auto-Compact**.

@@ -37,7 +37,7 @@ if [ -d ~/Developer/agy-studio/.git ]; then
 elif [ -d ~/.local/share/agy-studio/.git ]; then
   cd ~/.local/share/agy-studio && bash ./install.sh --channel stable
 else
-  curl -fsSL https://raw.githubusercontent.com/LiWithDream/agy-studio/main/install.sh | bash
+  curl -fsSL https://raw.githubusercontent.com/Famezyy/agy-studio/main/install.sh | bash
 fi
 ```
 
@@ -49,7 +49,7 @@ if (Test-Path (Join-Path $dest '.git')) {
   Set-Location $dest
   powershell -ExecutionPolicy Bypass -File .\install.ps1 -Channel stable
 } else {
-  irm https://raw.githubusercontent.com/LiWithDream/agy-studio/main/install.ps1 | iex
+  irm https://raw.githubusercontent.com/Famezyy/agy-studio/main/install.ps1 | iex
 }
 ```
 
@@ -67,12 +67,12 @@ The prebuilt release includes the desktop runtime, Remote PWA, and self-containe
 ```bash
 (
   set -euo pipefail
-  TAG="$(curl -fsSL https://api.github.com/repos/LiWithDream/agy-studio/releases/latest | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); if(d.tag_name) console.log(d.tag_name); else process.exit(1);")"
+  TAG="$(curl -fsSL https://api.github.com/repos/Famezyy/agy-studio/releases/latest | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); if(d.tag_name) console.log(d.tag_name); else process.exit(1);")"
   DEST="$HOME/.local/share/agy-studio"
   if [ -d "$DEST/.git" ]; then DEST="$HOME/.local/share/agy-studio-release"; fi
   TMP="$(mktemp -d)"
   trap 'rm -rf "$TMP"' EXIT
-  curl -fsSL "https://github.com/LiWithDream/agy-studio/releases/download/${TAG}/agy-studio-${TAG}-macos.tar.gz" -o "$TMP/release.tar.gz"
+  curl -fsSL "https://github.com/Famezyy/agy-studio/releases/download/${TAG}/agy-studio-${TAG}-macos.tar.gz" -o "$TMP/release.tar.gz"
   tar -xzf "$TMP/release.tar.gz" -C "$TMP"
   SRC="$TMP/agy-studio-${TAG}-macos"
   [ -f "$SRC/install.sh" ]
@@ -89,7 +89,7 @@ The prebuilt release includes the desktop runtime, Remote PWA, and self-containe
   $ErrorActionPreference = 'Stop'
   $ProgressPreference = 'SilentlyContinue'
   [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-  $tag = (Invoke-RestMethod -UseBasicParsing 'https://api.github.com/repos/LiWithDream/agy-studio/releases/latest').tag_name
+  $tag = (Invoke-RestMethod -UseBasicParsing 'https://api.github.com/repos/Famezyy/agy-studio/releases/latest').tag_name
   if (-not $tag) { throw 'Failed to resolve latest release tag.' }
   $dest = "$env:LOCALAPPDATA\agy-studio"
   if (Test-Path (Join-Path $dest '.git')) { $dest = "$env:LOCALAPPDATA\agy-studio-release" }
@@ -97,7 +97,7 @@ The prebuilt release includes the desktop runtime, Remote PWA, and self-containe
   New-Item -ItemType Directory -Path $tmp | Out-Null
   try {
     $zip = Join-Path $tmp 'release.zip'
-    Invoke-WebRequest -UseBasicParsing "https://github.com/LiWithDream/agy-studio/releases/download/$tag/agy-studio-$tag-windows.zip" -OutFile $zip
+    Invoke-WebRequest -UseBasicParsing "https://github.com/Famezyy/agy-studio/releases/download/$tag/agy-studio-$tag-windows.zip" -OutFile $zip
     Expand-Archive -Path $zip -DestinationPath $tmp -Force
     $src = Join-Path $tmp "agy-studio-$tag-windows"
     if (-not (Test-Path (Join-Path $src 'install.ps1'))) { throw "Missing install.ps1 in $src" }
@@ -114,7 +114,7 @@ The prebuilt release includes the desktop runtime, Remote PWA, and self-containe
 }
 ```
 
-*(If `api.github.com` is rate-limited, download the latest `agy-studio-v*-macos.tar.gz` or `agy-studio-v*-windows.zip` from `https://github.com/LiWithDream/agy-studio/releases`, extract it, and run `bash ./install.sh` or `powershell -ExecutionPolicy Bypass -File .\install.ps1`.)*
+*(If `api.github.com` is rate-limited, download the latest `agy-studio-v*-macos.tar.gz` or `agy-studio-v*-windows.zip` from `https://github.com/Famezyy/agy-studio/releases`, extract it, and run `bash ./install.sh` or `powershell -ExecutionPolicy Bypass -File .\install.ps1`.)*
 
 - If this succeeds (`exit 0`), jump to **Verify & Report**.
 - If this also fails (for example, network blocked or shell restricted), continue to **Method 3**.
@@ -127,13 +127,13 @@ If automated installation cannot run in the current environment, print the match
 
 - **macOS Terminal**:
   ```bash
-  curl -fsSL https://raw.githubusercontent.com/LiWithDream/agy-studio/main/install.sh | bash
+  curl -fsSL https://raw.githubusercontent.com/Famezyy/agy-studio/main/install.sh | bash
   ```
 - **Windows 10/11 PowerShell**:
   ```powershell
-  irm https://raw.githubusercontent.com/LiWithDream/agy-studio/main/install.ps1 | iex
+  irm https://raw.githubusercontent.com/Famezyy/agy-studio/main/install.ps1 | iex
   ```
-- **Offline / Proxy Prebuilt Archive**: download `agy-studio-v*-macos.tar.gz` or `agy-studio-v*-windows.zip` from `https://github.com/LiWithDream/agy-studio/releases`, extract it, and run `bash ./install.sh` (macOS) or `powershell -ExecutionPolicy Bypass -File .\install.ps1` (Windows).
+- **Offline / Proxy Prebuilt Archive**: download `agy-studio-v*-macos.tar.gz` or `agy-studio-v*-windows.zip` from `https://github.com/Famezyy/agy-studio/releases`, extract it, and run `bash ./install.sh` (macOS) or `powershell -ExecutionPolicy Bypass -File .\install.ps1` (Windows).
 
 Tell the user to restart Antigravity once after installation if prompted, and note that future updates can be installed in one click from the **AGY Studio Settings drawer**.
 

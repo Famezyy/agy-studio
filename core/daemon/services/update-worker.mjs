@@ -13,7 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const DEFAULT_REPO_SLUG = 'LiWithDream/agy-studio';
+const DEFAULT_REPO_SLUG = 'Famezyy/agy-studio';
 const ALLOWED_DOWNLOAD_HOSTS = new Set([
   'github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com',
   'github-releases.githubusercontent.com',

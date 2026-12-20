@@ -324,10 +324,10 @@ test('gate-check sentinel enforces self-skip, legacy state isolation, risk dedup
     equal(readProposal(dirs, cidNoSub), null);
     const cidCodexFailClosed = 'conv_codex_failclosed_3333'; writePrefs(dirs, { opusGateMode: 'auto', opusGateModel: 'codex', opusGateMinQuota5hPct: 20 });
     writeQuota(dirs, { claude: { fiveHourRemainingPct: 10, weeklyRemainingPct: 10 }, gemini: { fiveHourRemainingPct: 10, weeklyRemainingPct: 10 } }, 500_000);
-    evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cidCodexFailClosed, cwd: REPO, modelName: 'Gemini 4 Hydrogen (Low)', toolCall: {
+    evaluateHookEvent({ hookEventName: 'PostToolUse', conversationId: cidCodexFailClosed, cwd: REPO, modelName: 'Gemini Helium (Low)', toolCall: {
       name: 'edit_file', args: { Path: join(REPO, 'desktop/core/auth.mjs') } } }, hookOpts());
     const codexRiskSummary = { changedFiles: 1, changedLines: 20, gitHighRisk: ['desktop/core/auth.mjs'], diffHash: 'hash_cx_fc' };
-    const codexAuto = evaluateHookEvent({ hookEventName: 'Stop', conversationId: cidCodexFailClosed, modelName: 'Gemini 4 Hydrogen (Low)',
+    const codexAuto = evaluateHookEvent({ hookEventName: 'Stop', conversationId: cidCodexFailClosed, modelName: 'Gemini Helium (Low)',
       terminationReason: 'NO_TOOL_CALL' }, hookOpts({ gitSummary: codexRiskSummary }));
     equal(codexAuto.decision, 'continue');
     for (const pattern of [/codex_review/, /fail-closed/i]) match(codexAuto.reason, pattern);

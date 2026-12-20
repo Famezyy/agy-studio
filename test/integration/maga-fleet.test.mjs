@@ -135,7 +135,7 @@ test('maga-fleet agent frontmatter, tool allowlist, max_depth=1, rules <=1000B',
     /runner.*worker.*inherit/i, /Step-0 编排切分.*Orchestrator/]) match(rulesText, pattern);
   match(rulesText, /workspace:"share"/);
   for (const text of [delegateSkill, rulesText]) {
-    match(text, /Step-0.*项目默认 Orchestrator.*XHigh->High.*独立会话用 `Gemini 4 Hydrogen \(High\)`.*单文件小改可用 `Gemini 4 Neon \(High\)`/);
+    match(text, /Step-0.*项目默认 Orchestrator.*XHigh->High.*独立会话用 `Gemini Helium \(High\)`.*单文件小改可用 `Gemini 4 Neon \(High\)`/);
     match(text, /拓扑.*单向扇出.*`invoke_subagent`.*>=3.*共享板/);
     match(text, /gemini-4-neon-low/);
     match(text, /`review-carbon`.*严禁常规审计，仅审 Codex 产物/);

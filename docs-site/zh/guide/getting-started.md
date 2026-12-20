@@ -11,7 +11,7 @@
 把下面这句话发给 Antigravity 或 Claude Code，它会检查本机环境并按步骤完成安装或更新（安装期间不会关闭当前窗口）：
 
 ```text
-阅读 https://raw.githubusercontent.com/LiWithDream/agy-studio/main/INSTALL.md 并按步骤为我安装或更新 AGY Studio。
+阅读 https://raw.githubusercontent.com/Famezyy/agy-studio/main/INSTALL.md 并按步骤为我安装或更新 AGY Studio。
 ```
 
 ## 2. 手动安装（macOS 与 Windows）
@@ -20,17 +20,17 @@
 
 ```bash
 # macOS
-curl -fsSL https://raw.githubusercontent.com/LiWithDream/agy-studio/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Famezyy/agy-studio/main/install.sh | bash
 ```
 
 ```powershell
 # Windows 10/11 PowerShell
-irm https://raw.githubusercontent.com/LiWithDream/agy-studio/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/Famezyy/agy-studio/main/install.ps1 | iex
 ```
 
-如果网络或代理受限，可从 [GitHub Releases](https://github.com/LiWithDream/agy-studio/releases) 下载对应系统的预构建压缩包（`agy-studio-v*-macos.tar.gz` 或 `agy-studio-v*-windows.zip`），解压到固定目录后执行 `bash ./install.sh`（macOS）或 `powershell -ExecutionPolicy Bypass -File .\install.ps1`（Windows）。
+如果网络或代理受限，可从 [GitHub Releases](https://github.com/Famezyy/agy-studio/releases) 下载对应系统的预构建压缩包（`agy-studio-v*-macos.tar.gz` 或 `agy-studio-v*-windows.zip`），解压到固定目录后执行 `bash ./install.sh`（macOS）或 `powershell -ExecutionPolicy Bypass -File .\install.ps1`（Windows）。
 
-常用安装参数（完整清单见 [INSTALL.md](https://github.com/LiWithDream/agy-studio/blob/main/INSTALL.md)）：
+常用安装参数（完整清单见 [INSTALL.md](https://github.com/Famezyy/agy-studio/blob/main/INSTALL.md)）：
 
 - `--plan` / `-Plan`：写入前先预览所有受管路径。
 - `--no-rules` / `-NoRules`：关闭默认启用的 `maga-fast-io` 行为与汇报规范插件（可用 `--with-rules` / `-WithRules` 重新开启）。

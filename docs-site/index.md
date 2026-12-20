@@ -17,7 +17,7 @@ hero:
       link: /cockpit/overview-and-dock
     - theme: alt
       text: GitHub
-      link: https://github.com/LiWithDream/agy-studio
+      link: https://github.com/Famezyy/agy-studio
 
 features:
   - title: Desktop Workbench
@@ -59,7 +59,7 @@ import { withBase } from 'vitepress';
 </div>
 
 ```text
-Read https://raw.githubusercontent.com/LiWithDream/agy-studio/main/INSTALL.md and follow the steps to install or update AGY Studio for me.
+Read https://raw.githubusercontent.com/Famezyy/agy-studio/main/INSTALL.md and follow the steps to install or update AGY Studio for me.
 ```
 
 <div class="agy-trust-strip">

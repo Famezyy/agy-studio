@@ -17,7 +17,7 @@ hero:
       link: /zh/cockpit/overview-and-dock
     - theme: alt
       text: GitHub
-      link: https://github.com/LiWithDream/agy-studio
+      link: https://github.com/Famezyy/agy-studio
 
 features:
   - title: 桌面工作台
@@ -59,7 +59,7 @@ import { withBase } from 'vitepress';
 </div>
 
 ```text
-阅读 https://raw.githubusercontent.com/LiWithDream/agy-studio/main/INSTALL.md 并按步骤为我安装或更新 AGY Studio。
+阅读 https://raw.githubusercontent.com/Famezyy/agy-studio/main/INSTALL.md 并按步骤为我安装或更新 AGY Studio。
 ```
 
 <div class="agy-trust-strip">

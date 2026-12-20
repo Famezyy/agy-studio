@@ -101,7 +101,7 @@ export function renderMediaPreviewStrip(container, mediaList = [], { disabled = 
 }
 
 const MODEL_ACCENT_RULES = [
-  [/\bneon\b/i, '#e14d67'], [/\bargon\b/i, '#7c5ce6'], [/\bhydrogen\b/i, '#38a3c7'],
+  [/\bneon\b/i, '#e14d67'], [/\bargon\b/i, '#7c5ce6'], [/\bhelium\b/i, '#38a3c7'],
   [/\bcarbon\b/i, '#c78c3c'], [/\bflash\b/i, '#eab308'], [/\bopus\b/i, '#e07b53'],
   [/\bsonnet\b/i, '#d47c5d'], [/\bhaiku\b/i, '#5ea8a0'], [/\bgpt\b|\bcodex\b|\bo[134]\b/i, '#8b5cf6'],
 ];

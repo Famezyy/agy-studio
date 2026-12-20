@@ -161,10 +161,6 @@ test('desktop model wiring supports Gemini Helium across naming, ranking, and pr
     ['Low', 'Medium', 'High', 'XHigh'],
   );
   assert.deepEqual(
-    PREVIEW_SAMPLE_GROUPS['Gemini 4 Hydrogen'].items.map((it) => it.tier),
-    ['Low', 'Medium', 'High', 'XHigh'],
-  );
-  assert.deepEqual(
     PREVIEW_SAMPLE_GROUPS['Gemini 4 Carbon'].items.map((it) => it.tier),
     ['Low', 'Medium', 'High'],
   );

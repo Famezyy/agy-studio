@@ -595,9 +595,9 @@ test('studio-prefs getModelCatalog sorts executor & planner tiers monotonically 
     try {
       const trigger = env.createEl('button'); trigger.setAttribute('data-testid', 'model-selector-trigger');
       const modelOptions = [{ label: 'Gemini 4 Neon (High)', modelId: 'gemini-4-neon-high', value: 1532 }, { label: 'Gemini 4 Neon (XHigh)',
-        modelId: 'gemini-4-neon-xhigh', value: 1533 }, { label: 'Gemini 4 Hydrogen (High)', modelId: 'gemini-4-hydrogen-high', value: 1603 }, {
-        label: 'Gemini 4 Hydrogen (XHigh)', modelId: 'gemini-4-hydrogen-xhigh', value: 1604 }, { label: 'Gemini 4 Hydrogen (Medium)',
-        modelId: 'gemini-4-hydrogen-medium', value: 1602 }, { label: 'Gemini 4 Hydrogen (Low)', modelId: 'gemini-4-hydrogen-low', value: 1601 }, {
+        modelId: 'gemini-4-neon-xhigh', value: 1533 }, { label: 'Gemini Helium (High)', modelId: 'gemini-helium-high', value: 1603 }, {
+        label: 'Gemini Helium (XHigh)', modelId: 'gemini-helium-xhigh', value: 1604 }, { label: 'Gemini Helium (Medium)',
+        modelId: 'gemini-helium-medium', value: 1602 }, { label: 'Gemini Helium (Low)', modelId: 'gemini-helium-low', value: 1601 }, {
         label: 'Claude 4.5 Sonnet (Medium)', modelId: 'claude-4-5-sonnet-medium', value: 1702 }, { label: 'Claude 4.5 Sonnet (High)',
         modelId: 'claude-4-5-sonnet-high', value: 1703 }, { label: 'Claude 4.5 Sonnet (Low)', modelId: 'claude-4-5-sonnet-low', value: 1701 }];
       const orchestratorPlanners = [{ label: 'Gemini 4 Neon (High)', modelId: 'gemini-4-neon-high', value: 1532 }, { label: 'Gemini 4 Neon (XHigh)',
@@ -605,18 +605,18 @@ test('studio-prefs getModelCatalog sorts executor & planner tiers monotonically 
       trigger.__reactFiber$test = { memoizedProps: { setSelectedModel() {}, modelOptions, orchestratorPlanners }, return: null };
       env.doc.body.append(trigger); prefsRt = createStudioPrefsRuntime({});
       const cat = prefsRt.getModelCatalog();
-      deepEqual(cat.executors.map((e) => e.label), ['Gemini 4 Neon (High)', 'Gemini 4 Hydrogen (XHigh)', 'Gemini 4 Hydrogen (High)', 'Gemini 4 Hydrogen (Medium)',
-        'Gemini 4 Hydrogen (Low)', 'Claude 4.5 Sonnet (High)', 'Claude 4.5 Sonnet (Medium)', 'Claude 4.5 Sonnet (Low)']);
+      deepEqual(cat.executors.map((e) => e.label), ['Gemini 4 Neon (High)', 'Gemini Helium (XHigh)', 'Gemini Helium (High)', 'Gemini Helium (Medium)',
+        'Gemini Helium (Low)', 'Claude 4.5 Sonnet (High)', 'Claude 4.5 Sonnet (Medium)', 'Claude 4.5 Sonnet (Low)']);
       deepEqual(cat.planners.map((p) => p.label), ['Gemini 4 Neon (XHigh)', 'Gemini 4 Neon (High)', 'Gemini 4 Neon (Low)']);
-      const hyd = cat.families.find((f) => f.name === 'Gemini 4 Hydrogen'); deepEqual(hyd?.items.map((i) => i.tier), ['low', 'medium', 'high', 'xhigh']);
+      const hyd = cat.families.find((f) => f.name === 'Gemini Helium'); deepEqual(hyd?.items.map((i) => i.tier), ['low', 'medium', 'high', 'xhigh']);
       trigger.remove();
-      globalThis.localStorage.setItem('agy_studio_model_catalog_v1', JSON.stringify({ families: [{ name: 'Gemini 4 Hydrogen', displayName: 'Gemini 4 Hydrogen',
-        isMultiTier: true, items: [{ label: 'Gemini 4 Hydrogen (High)', tier: 'high', value: 1603 }, { label: 'Gemini 4 Hydrogen (XHigh)', tier: 'xhigh',
-        value: 1604 }, { label: 'Gemini 4 Hydrogen (Low)', tier: 'low', value: 1601 }] }], planners: [{ label: 'Gemini 4 Neon (High)', value: 1532 }, {
-        label: 'Gemini 4 Neon (XHigh)', value: 1533 }], executors: [{ label: 'Gemini 4 Hydrogen (High)', value: 1603 }, { label: 'Gemini 4 Hydrogen (XHigh)',
-        value: 1604 }, { label: 'Gemini 4 Hydrogen (Medium)', value: 1602 }] }));
+      globalThis.localStorage.setItem('agy_studio_model_catalog_v1', JSON.stringify({ families: [{ name: 'Gemini Helium', displayName: 'Gemini Helium',
+        isMultiTier: true, items: [{ label: 'Gemini Helium (High)', tier: 'high', value: 1603 }, { label: 'Gemini Helium (XHigh)', tier: 'xhigh',
+        value: 1604 }, { label: 'Gemini Helium (Low)', tier: 'low', value: 1601 }] }], planners: [{ label: 'Gemini 4 Neon (High)', value: 1532 }, {
+        label: 'Gemini 4 Neon (XHigh)', value: 1533 }], executors: [{ label: 'Gemini Helium (High)', value: 1603 }, { label: 'Gemini Helium (XHigh)',
+        value: 1604 }, { label: 'Gemini Helium (Medium)', value: 1602 }] }));
       const cachedCat = prefsRt.getModelCatalog();
-      deepEqual(cachedCat.executors.map((e) => e.label), ['Gemini 4 Hydrogen (XHigh)', 'Gemini 4 Hydrogen (High)', 'Gemini 4 Hydrogen (Medium)']);
+      deepEqual(cachedCat.executors.map((e) => e.label), ['Gemini Helium (XHigh)', 'Gemini Helium (High)', 'Gemini Helium (Medium)']);
       deepEqual(cachedCat.planners.map((p) => p.label), ['Gemini 4 Neon (XHigh)', 'Gemini 4 Neon (High)']);
       deepEqual(cachedCat.families[0].items.map((i) => i.tier), ['low', 'high', 'xhigh']);
     } finally {
@@ -770,13 +770,13 @@ test('Project Detail Redux-only model selector (no native trigger in DOM) preser
     const reduxStore = { getState: () => ({ userStatus: { cascadeModelConfigData: { clientModelConfigs: [{ label: 'Gemini 4 Neon (High)',
       modelId: 'gemini-4-neon-high', modelOrAlias: { choice: { value: 1532 } } }, { label: 'Gemini 4 Neon (Medium)', modelId: 'gemini-4-neon-medium',
       modelOrAlias: { choice: { value: 1533 } } }, { label: 'Gemini 4 Carbon (High)', modelId: 'gemini-4-carbon-high', modelOrAlias: { choice: { value: 1427 } } },
-      { label: 'Gemini 4 Carbon (Medium)', modelId: 'gemini-4-carbon-medium', modelOrAlias: { choice: { value: 1437 } } }, { label: 'Gemini 4 Hydrogen (High)',
-      modelId: 'gemini-4-hydrogen-high', modelOrAlias: { choice: { value: 1525 } } }, { label: 'Claude Opus 5.5 (High)', modelId: 'claude-opus-5-5-high',
+      { label: 'Gemini 4 Carbon (Medium)', modelId: 'gemini-4-carbon-medium', modelOrAlias: { choice: { value: 1437 } } }, { label: 'Gemini Helium (High)',
+      modelId: 'gemini-helium-high', modelOrAlias: { choice: { value: 1525 } } }, { label: 'Claude Opus 5.5 (High)', modelId: 'claude-opus-5-5-high',
       modelOrAlias: { choice: { value: 1402 } } }, { label: 'Orchestrator (Neon)', modelId: 'gemini-pro-orchestrator-neon', modelOrAlias: { choice: {
       value: 1537 } } }, { label: 'Orchestrator (Carbon)', modelId: 'gemini-pro-orchestrator', modelOrAlias: { choice: { value: 1667 } } }, {
       label: 'Orchestrator (Argon)', modelId: 'gemini-pro-orchestrator-argon', modelOrAlias: { choice: { value: 1681 } } }], clientModelSorts: [{
       name: 'Recommended', groups: [{ groupName: '', modelLabels: ['Gemini 4 Neon (High)', 'Gemini 4 Neon (Medium)', 'Gemini 4 Carbon (High)',
-      'Gemini 4 Carbon (Medium)', 'Gemini 4 Hydrogen (High)', 'Orchestrator (Neon)', 'Orchestrator (Carbon)', 'Orchestrator (Argon)',
+      'Gemini 4 Carbon (Medium)', 'Gemini Helium (High)', 'Orchestrator (Neon)', 'Orchestrator (Carbon)', 'Orchestrator (Argon)',
       'Claude Opus 5.5 (High)'] }] }], defaultOverrideModelConfig: { modelOrAlias: { choice: { value: 1532 } } } } }, modelSelection: { default: { model: 1532 },
       orchestratorByConversation: {} } }), dispatch: (act) => dispatched.push(act) };
     const modelApi = createModelApi({ L: (_zh, en) => en, later: (fn) => fn(), state: { disposed: false }, projects: { resolveProjectsStoreAndBindings: () => ({
@@ -792,7 +792,7 @@ test('Project Detail Redux-only model selector (no native trigger in DOM) preser
     const orchSlot = panel.querySelector('.dk-orch-slot'); equal(orchSlot.hidden, false);
     equal(rowFamilies.some((f) => /orchestrator/i.test(f)), false, `Orchestrator (Carbon/Neon/Argon) must not leak into flat model rows, got: ${JSON.stringify(
       rowFamilies)}`);
-    deepEqual(rowFamilies, ['Gemini 4 Neon', 'Gemini 4 Carbon', 'Gemini 4 Hydrogen (High)', 'Claude Opus 5.5 (High)']);
+    deepEqual(rowFamilies, ['Gemini 4 Neon', 'Gemini 4 Carbon', 'Gemini Helium (High)', 'Claude Opus 5.5 (High)']);
     root._modelPicker?.dispose(); modelApi.dispose();
   } finally {
     for (const k of keys) {
@@ -816,7 +816,7 @@ test('Remote/cloud native trigger (orchestratorPick undefined, static Orchestrat
   try {
     const modelOptions = [{ label: 'Gemini 4 Neon (High)', value: 1532, modelId: 'gemini-4-neon-high' }, { label: 'Gemini 4 Neon (Medium)', value: 1533,
       modelId: 'gemini-4-neon-medium' }, { label: 'Gemini 4 Carbon (High)', value: 1427, modelId: 'gemini-4-carbon-high' }, { label: 'Gemini 4 Carbon (Medium)',
-      value: 1437, modelId: 'gemini-4-carbon-medium' }, { label: 'Gemini 4 Hydrogen (High)', value: 1525, modelId: 'gemini-4-hydrogen-high' }, {
+      value: 1437, modelId: 'gemini-4-carbon-medium' }, { label: 'Gemini Helium (High)', value: 1525, modelId: 'gemini-helium-high' }, {
       label: 'Claude Opus 5.5 (High)', value: 1402, modelId: 'claude-opus-5-5-high' }, { label: 'Orchestrator (Neon)', value: 1537,
       modelId: 'gemini-pro-orchestrator-neon' }, { label: 'Orchestrator (Carbon)', value: 1667, modelId: 'gemini-pro-orchestrator' }, {
       label: 'Orchestrator (Argon)', value: 1681, modelId: 'gemini-pro-orchestrator-argon' }];
@@ -1089,7 +1089,7 @@ test('Orchestrator/Neon alignment: partial executor roles preserve Neon planners
       const modelOptions = [
         { label: 'Gemini 4 Neon (XHigh)', modelId: 'gemini-4-neon-xhigh', value: 1535 },
         { label: 'Gemini 4 Neon (High)', modelId: 'gemini-4-neon-high', value: 1532 },
-        { label: 'Gemini 4 Hydrogen (High)', modelId: 'gemini-4-hydrogen-high', value: 1603 },
+        { label: 'Gemini Helium (High)', modelId: 'gemini-helium-high', value: 1603 },
         { label: 'Claude Opus 5.5 (High)', modelId: 'claude-opus-5-5-high', value: 1402 },
         { label: 'Orchestrator (Neon)', modelId: 'gemini-pro-orchestrator-neon', value: 1537 },
       ];
@@ -1104,7 +1104,7 @@ test('Orchestrator/Neon alignment: partial executor roles preserve Neon planners
         }),
         dispatch() {},
       };
-      w.__ag_test_executor_roles = ['gemini-4-neon', 'gemini-4-hydrogen'];
+      w.__ag_test_executor_roles = ['gemini-4-neon', 'gemini-helium'];
       const modelApiPartial = createModelApi({
         L: (_zh, en) => en, later: (fn) => fn(), state: { disposed: false },
         projects: { resolveProjectsStoreAndBindings: () => ({ store: reduxStore }) },
@@ -1135,7 +1135,7 @@ test('Orchestrator/Neon alignment: partial executor roles preserve Neon planners
       equal(optsBefore.includes('Gemini 4 Neon (XHigh)'), false);
       resolveMendel({
         experimentConfig: {
-          experiments: [{ keyString: 'orchestrator-model-roles', payload: { value: JSON.stringify({ orchestrators: ['gemini-4-neon'], executors: ['gemini-4-neon', 'gemini-4-hydrogen'] }) } }],
+          experiments: [{ keyString: 'orchestrator-model-roles', payload: { value: JSON.stringify({ orchestrators: ['gemini-4-neon'], executors: ['gemini-4-neon', 'gemini-helium'] }) } }],
         },
       });
       await new Promise((r) => setTimeout(r, 15));

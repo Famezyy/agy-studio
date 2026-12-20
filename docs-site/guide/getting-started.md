@@ -11,7 +11,7 @@
 Paste this into Antigravity or Claude Code. It inspects your platform, installs or updates AGY Studio, and leaves your current window open:
 
 ```text
-Read https://raw.githubusercontent.com/LiWithDream/agy-studio/main/INSTALL.md and follow the steps to install or update AGY Studio for me.
+Read https://raw.githubusercontent.com/Famezyy/agy-studio/main/INSTALL.md and follow the steps to install or update AGY Studio for me.
 ```
 
 ## 2. Manual Install (macOS & Windows)
@@ -20,17 +20,17 @@ Run from a system terminal:
 
 ```bash
 # macOS
-curl -fsSL https://raw.githubusercontent.com/LiWithDream/agy-studio/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Famezyy/agy-studio/main/install.sh | bash
 ```
 
 ```powershell
 # Windows 10/11 PowerShell
-irm https://raw.githubusercontent.com/LiWithDream/agy-studio/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/Famezyy/agy-studio/main/install.ps1 | iex
 ```
 
-In proxy-restricted networks, download `agy-studio-v*-macos.tar.gz` or `agy-studio-v*-windows.zip` from [GitHub Releases](https://github.com/LiWithDream/agy-studio/releases), extract it to a permanent directory, and run `bash ./install.sh` or `powershell -ExecutionPolicy Bypass -File .\install.ps1`.
+In proxy-restricted networks, download `agy-studio-v*-macos.tar.gz` or `agy-studio-v*-windows.zip` from [GitHub Releases](https://github.com/Famezyy/agy-studio/releases), extract it to a permanent directory, and run `bash ./install.sh` or `powershell -ExecutionPolicy Bypass -File .\install.ps1`.
 
-Useful install flags (full reference in [INSTALL.md](https://github.com/LiWithDream/agy-studio/blob/main/INSTALL.md)):
+Useful install flags (full reference in [INSTALL.md](https://github.com/Famezyy/agy-studio/blob/main/INSTALL.md)):
 
 - `--plan` / `-Plan`: print every managed path before writing any files.
 - `--no-rules` / `-NoRules`: disable the default-on `maga-fast-io` conduct & reporting plugin (use `--with-rules` / `-WithRules` to re-enable).

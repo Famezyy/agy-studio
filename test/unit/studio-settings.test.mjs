@@ -1083,9 +1083,9 @@ test('Models L2 renders scoped new-chat model selects with defaults, Follow host
       ],
       families: [
         {
-          name: 'Gemini 4 Hydrogen',
-          displayName: 'Gemini 4 Hydrogen',
-          items: [{ label: 'Gemini 4 Hydrogen (High)', tier: 'high', value: 201, modelId: 'gemini-4-hydrogen-high' }],
+          name: 'Gemini Helium',
+          displayName: 'Gemini Helium',
+          items: [{ label: 'Gemini Helium (High)', tier: 'high', value: 201, modelId: 'gemini-helium-high' }],
         },
         {
           name: 'Gemini 4 Neon',
@@ -1103,7 +1103,7 @@ test('Models L2 renders scoped new-chat model selects with defaults, Follow host
     const standSel = defaultHost.querySelector('select[data-ms-studio-select="newChatStandaloneModel"]');
     assert.ok(projSel && standSel, 'renders both scoped new-chat model selects');
     assert.equal(projSel.value, 'orchestrator:gemini-4-neon-xhigh');
-    assert.equal(standSel.value, 'gemini-4-hydrogen-high');
+    assert.equal(standSel.value, 'gemini-helium-high');
     assert.equal(projSel.querySelector('option[value=""]')?.textContent, 'Follow host (off)');
     assert.equal(standSel.querySelector('option[value=""]')?.textContent, 'Follow host (off)');
     assert.equal(

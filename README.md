@@ -7,7 +7,7 @@
 <p align="center">
   <strong>English</strong> ·
   <a href="./README.zh-CN.md">简体中文</a> ·
-  <a href="https://liwithdream.github.io/agy-studio/">Docs</a> ·
+  <a href="https://famezyy.github.io/agy-studio/">Docs</a> ·
   <a href="./INSTALL.md">Install Guide</a>
 </p>
 
@@ -52,7 +52,7 @@ Shape the workspace to match your preferences with the built-in Appearance Studi
 
 ![Appearance Studio Live Customization](./docs/images/demo-appearance-v2.webp)
 
-More in the docs: [Cockpit & Dock](https://liwithdream.github.io/agy-studio/cockpit/overview-and-dock)
+More in the docs: [Cockpit & Dock](https://famezyy.github.io/agy-studio/cockpit/overview-and-dock)
 
 ## Parallel Branches
 
@@ -76,7 +76,7 @@ Before unlocking the merge button to `main`, the top bar runs three checks:
 
 When opening a PR, copy a structured Markdown change summary in one click. The overview page also lets you clean up stale sessions and merged orphan worktrees per repo.
 
-More in the docs: [Verify & Land](https://liwithdream.github.io/agy-studio/workflows/verify-and-land) · [Worktrees & Governance](https://liwithdream.github.io/agy-studio/projects/worktrees-and-governance)
+More in the docs: [Verify & Land](https://famezyy.github.io/agy-studio/workflows/verify-and-land) · [Worktrees & Governance](https://famezyy.github.io/agy-studio/projects/worktrees-and-governance)
 
 ## Autonomy and Evolution
 
@@ -102,7 +102,7 @@ Split complex work across `scout` (read-only research and provenance gathering),
 
 Use `Learn` to distill recurring fixes and conventions across sessions back into project rules.
 
-More in the docs: [Parallel Subagents](https://liwithdream.github.io/agy-studio/workflows/parallel-subagents) · [Working Memory & Hygiene](https://liwithdream.github.io/agy-studio/workflows/lineage-and-learn)
+More in the docs: [Parallel Subagents](https://famezyy.github.io/agy-studio/workflows/parallel-subagents) · [Working Memory & Hygiene](https://famezyy.github.io/agy-studio/workflows/lineage-and-learn)
 
 ## Remote Control
 
@@ -117,7 +117,7 @@ Two clients are included:
 
 Enable it in Settings and pair with Tailscale or Cloudflare Access for remote access outside your local network.
 
-More in the docs: [Remote Control](https://liwithdream.github.io/agy-studio/remote/remote-control)
+More in the docs: [Remote Control](https://famezyy.github.io/agy-studio/remote/remote-control)
 
 ## Quick Start
 
@@ -126,19 +126,19 @@ Requirements: macOS or Windows 10/11 (Linux is not supported yet), Node.js 22+, 
 **Paste This into Antigravity or Claude Code (Recommended)**:
 
 ```text
-Read https://raw.githubusercontent.com/LiWithDream/agy-studio/main/INSTALL.md and follow the steps to install or update AGY Studio for me.
+Read https://raw.githubusercontent.com/Famezyy/agy-studio/main/INSTALL.md and follow the steps to install or update AGY Studio for me.
 ```
 
 **Manual install**:
 
 ```bash
 # macOS
-curl -fsSL https://raw.githubusercontent.com/LiWithDream/agy-studio/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Famezyy/agy-studio/main/install.sh | bash
 ```
 
 ```powershell
 # Windows PowerShell
-irm https://raw.githubusercontent.com/LiWithDream/agy-studio/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/Famezyy/agy-studio/main/install.ps1 | iex
 ```
 
 **Chinese UI (`i18n`, off by default)**: toggle **Chinese UI** in the AGY Studio Settings drawer, or run from your install directory:

@@ -194,7 +194,7 @@ export const DEFAULT_STUDIO_PREFS = Object.freeze({
   hiddenModels: [],
   defaultTierByFamily: { 'Gemini 4 Neon': 'high' },
   newChatProjectModel: 'orchestrator:gemini-4-neon-xhigh',
-  newChatStandaloneModel: 'gemini-4-hydrogen-high',
+  newChatStandaloneModel: 'gemini-helium-high',
   // Effort Bar & Orchestrator Visual Themes
   effortTheme: 'auto',
   geminiTheme: 'physical',

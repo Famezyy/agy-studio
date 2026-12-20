@@ -1,4 +1,4 @@
-﻿[CmdletBinding()]
+[CmdletBinding()]
 param(
   [switch]$Plan,
   [switch]$DryRun,
@@ -135,7 +135,7 @@ Options:
     } elseif ($env:MAGA_REPO_URL) {
       $env:MAGA_REPO_URL
     } else {
-      'https://github.com/LiWithDream/agy-studio.git'
+      'https://github.com/Famezyy/agy-studio.git'
     }
 
     function Get-NodeMajor([string]$BinPath) {

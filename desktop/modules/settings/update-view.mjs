@@ -51,7 +51,7 @@ function mapPhaseView(job, disconnectCount, L) {
 
 function safeHttpsReleaseUrl(rawUrl) {
   try { const u = new URL(asText(rawUrl)); if (u.protocol === 'https:' && u.hostname === 'github.com') return u.toString(); } catch {}
-  return 'https://github.com/LiWithDream/agy-studio/releases/latest';
+  return 'https://github.com/Famezyy/agy-studio/releases/latest';
 }
 
 function formatErrorText(code, rawMessage, L) {

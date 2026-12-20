@@ -59,7 +59,7 @@ function createFakeStudioPrefs(initial = {}) {
 
 function buildDynamicCatalog({ selectedValue = 10, orchPickModel = 0, includeNeon = true } = {}) {
   const orchOpt = { value: 99, modelId: 'gemini-pro-orchestrator', label: 'Orchestrator', disabled: false };
-  const hydrogenHigh = { value: 10, modelId: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)', disabled: false };
+  const hydrogenHigh = { value: 10, modelId: 'gemini-helium-high', label: 'Gemini Helium (High)', disabled: false };
   const neonXhigh = { value: 20, modelId: 'gemini-4-neon-xhigh', label: 'Gemini 4 Neon (Extra High)', disabled: false };
   const carbonHigh = { value: 30, modelId: 'gemini-4-carbon-high', label: 'Gemini 4 Carbon (High)', disabled: false };
   const disabledOpt = { value: 40, modelId: 'gemini-4-disabled', label: 'Gemini 4 Disabled (High)', disabled: true };
@@ -134,12 +134,12 @@ function createFakeModelApi(getApi, store = null) {
 describe('new-chat model pref schema defaults & sanitization', () => {
   it('exposes expected defaults and sanitizes/parses values cleanly', () => {
     assert.equal(DEFAULT_STUDIO_PREFS.newChatProjectModel, 'orchestrator:gemini-4-neon-xhigh');
-    assert.equal(DEFAULT_STUDIO_PREFS.newChatStandaloneModel, 'gemini-4-hydrogen-high');
+    assert.equal(DEFAULT_STUDIO_PREFS.newChatStandaloneModel, 'gemini-helium-high');
 
     assert.equal(sanitizeNewChatModelPref('  ORCHESTRATOR :  gemini-4-neon-xhigh \n', ''), 'orchestrator:gemini-4-neon-xhigh');
     assert.equal(sanitizeNewChatModelPref('orchestrator:', ''), 'orchestrator:default');
     assert.equal(sanitizeNewChatModelPref('   ', 'fallback'), '');
-    assert.equal(sanitizeNewChatModelPref(null, 'gemini-4-hydrogen-high'), 'gemini-4-hydrogen-high');
+    assert.equal(sanitizeNewChatModelPref(null, 'gemini-helium-high'), 'gemini-helium-high');
 
     assert.deepEqual(parseNewChatModelPref(''), { enabled: false, orchestrator: false, target: '' });
     assert.deepEqual(parseNewChatModelPref('orchestrator:gemini-4-neon-xhigh'), {
@@ -152,10 +152,10 @@ describe('new-chat model pref schema defaults & sanitization', () => {
       orchestrator: true,
       target: 'default',
     });
-    assert.deepEqual(parseNewChatModelPref('gemini-4-hydrogen-high'), {
+    assert.deepEqual(parseNewChatModelPref('gemini-helium-high'), {
       enabled: true,
       orchestrator: false,
-      target: 'gemini-4-hydrogen-high',
+      target: 'gemini-helium-high',
     });
 
     const sanitized = sanitizeStudioPrefs({ newChatProjectModel: '', newChatStandaloneModel: '  orchestrator: default ' });
@@ -253,7 +253,7 @@ describe('resolveNewChatModelTarget & isTargetAlreadySelected', () => {
   it('resolves static orchestrator targets by family token and falls back only for default', () => {
     const orchCarbon = { value: 1, modelId: 'gemini-pro-orchestrator-carbon', label: 'Orchestrator (Carbon)', disabled: false };
     const orchNeon = { value: 2, modelId: 'gemini-pro-orchestrator-neon', label: 'Orchestrator (Neon)', disabled: false };
-    const hydrogen = { value: 3, modelId: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)', disabled: false };
+    const hydrogen = { value: 3, modelId: 'gemini-helium-high', label: 'Gemini Helium (High)', disabled: false };
     const staticApi = { modelOptions: [orchCarbon, orchNeon, hydrogen], selectedModel: hydrogen };
     const modelApi = createFakeModelApi(() => staticApi);
 
@@ -273,7 +273,7 @@ describe('resolveNewChatModelTarget & isTargetAlreadySelected', () => {
     api.customModels = [customOpt];
     const modelApi = createFakeModelApi(() => api);
 
-    assert.equal(resolveNewChatModelTarget(api, 'gemini-4-hydrogen-high', modelApi)?.opt, hydrogenHigh);
+    assert.equal(resolveNewChatModelTarget(api, 'gemini-helium-high', modelApi)?.opt, hydrogenHigh);
     assert.equal(resolveNewChatModelTarget(api, 'Gemini 4 Neon (XHigh)', modelApi)?.opt, neonXhigh);
     assert.equal(resolveNewChatModelTarget(api, 'claude-opus-5-5-high', modelApi)?.opt, customOpt);
     assert.equal(resolveNewChatModelTarget(api, 'gemini-4-disabled', modelApi), null);
@@ -413,7 +413,7 @@ describe('createNewChatDefaultsRuntime state machine', () => {
     assert.equal(store.listenerCount(), 0);
     assert.equal(studioPrefs.listenerCount(), 0);
 
-    studioPrefs.patch({ newChatProjectModel: 'gemini-4-hydrogen-high' });
+    studioPrefs.patch({ newChatProjectModel: 'gemini-helium-high' });
     store.setState({ newConvoResourceSelector: { isPseudoProjectSelected: true } });
     runtime.write(null, runtime.read(null));
     assert.equal(modelApi.calls.length, 2);
@@ -454,7 +454,7 @@ describe('createNewChatDefaultsRuntime state machine', () => {
   it('cancels pending retries after a manual or Handoff selection between catalog miss and catalog growth', () => {
     const store = createFakeStore({ newConvoResourceSelector: { lastSelectedProjectId: 'p1' } });
     const studioPrefs = createFakeStudioPrefs({ newChatProjectModel: 'orchestrator:gemini-4-neon-xhigh' });
-    const hydrogenHigh = { label: 'Gemini 4 Hydrogen (High)', modelId: 'gemini-4-hydrogen-high', value: 10 };
+    const hydrogenHigh = { label: 'Gemini Helium (High)', modelId: 'gemini-helium-high', value: 10 };
     const carbonHigh = { label: 'Gemini 4 Carbon (High)', modelId: 'gemini-4-carbon-high', value: 21 };
     const neonXhigh = { label: 'Gemini 4 Neon (XHigh)', modelId: 'gemini-4-neon-xhigh', value: 30 };
     const orchOpt = { label: 'Orchestrator (Neon)', modelId: 'gemini-pro-orchestrator-neon', value: 90 };
@@ -497,9 +497,9 @@ describe('createNewChatDefaultsRuntime state machine', () => {
     const store = createFakeStore({ newConvoResourceSelector: { isPseudoProjectSelected: true } });
     const studioPrefs = createFakeStudioPrefs({
       newChatProjectModel: 'orchestrator:gemini-4-neon-xhigh',
-      newChatStandaloneModel: 'gemini-4-hydrogen-high',
+      newChatStandaloneModel: 'gemini-helium-high',
     });
-    const hydrogenDisabled = { label: 'Gemini 4 Hydrogen (High)', modelId: 'gemini-4-hydrogen-high', value: 10, disabled: true };
+    const hydrogenDisabled = { label: 'Gemini Helium (High)', modelId: 'gemini-helium-high', value: 10, disabled: true };
     const carbonHigh = { label: 'Gemini 4 Carbon (High)', modelId: 'gemini-4-carbon-high', value: 21 };
     const neonXhigh = { label: 'Gemini 4 Neon (XHigh)', modelId: 'gemini-4-neon-xhigh', value: 30 };
     const orchOpt = { label: 'Orchestrator (Neon)', modelId: 'gemini-pro-orchestrator-neon', value: 90 };
@@ -521,15 +521,15 @@ describe('createNewChatDefaultsRuntime state machine', () => {
       getStore: () => store,
     });
 
-    // Standalone miss when Hydrogen is initially disabled
+    // Standalone miss when Helium is initially disabled
     runtime.write(null, runtime.read(null));
     assert.equal(modelApi.calls.length, 0);
 
-    // Same model ID becomes enabled -> must invalidate miss cache and apply Hydrogen
+    // Same model ID becomes enabled -> must invalidate miss cache and apply Helium
     api.modelOptions = [{ ...hydrogenDisabled, disabled: false }, carbonHigh, orchOpt];
     runtime.write(null, runtime.read(null));
     assert.equal(modelApi.calls.length, 1);
-    assert.equal(api.selectedModel.modelId, 'gemini-4-hydrogen-high');
+    assert.equal(api.selectedModel.modelId, 'gemini-helium-high');
 
     // Switch to project scope while provisional planner list (length 1: [carbonHigh]) misses neonXhigh
     store.setState({ newConvoResourceSelector: { isPseudoProjectSelected: false, lastSelectedProjectId: 'p1' } });

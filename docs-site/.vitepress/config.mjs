@@ -1,7 +1,7 @@
 import { defineConfig } from 'vitepress';
 
-const GITHUB_URL = 'https://github.com/LiWithDream/agy-studio';
-const RELEASES_URL = 'https://github.com/LiWithDream/agy-studio/releases';
+const GITHUB_URL = 'https://github.com/Famezyy/agy-studio';
+const RELEASES_URL = 'https://github.com/Famezyy/agy-studio/releases';
 
 export default defineConfig({
   base: '/agy-studio/',
@@ -14,7 +14,7 @@ export default defineConfig({
     ['meta', { name: 'theme-color', content: '#111110' }],
     ['meta', { property: 'og:type', content: 'website' }],
     ['meta', { property: 'og:site_name', content: 'AGY Studio' }],
-    ['meta', { property: 'og:image', content: 'https://liwithdream.github.io/agy-studio/images/icons/hero-emblem.png' }],
+    ['meta', { property: 'og:image', content: 'https://famezyy.github.io/agy-studio/images/icons/hero-emblem.png' }],
   ],
 
   locales: {
@@ -106,7 +106,7 @@ export default defineConfig({
           copyright: 'AGY Studio (formerly MAGA)',
         },
         editLink: {
-          pattern: 'https://github.com/LiWithDream/agy-studio/edit/main/docs-site/:path',
+          pattern: 'https://github.com/Famezyy/agy-studio/edit/main/docs-site/:path',
           text: 'Edit this page on GitHub',
         },
       },
@@ -207,7 +207,7 @@ export default defineConfig({
           copyright: 'AGY Studio（早期曾用名 MAGA）',
         },
         editLink: {
-          pattern: 'https://github.com/LiWithDream/agy-studio/edit/main/docs-site/:path',
+          pattern: 'https://github.com/Famezyy/agy-studio/edit/main/docs-site/:path',
           text: '在 GitHub 上编辑此页',
         },
       },

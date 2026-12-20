@@ -23,7 +23,7 @@ import { isAllowedDownloadUrl, writeStatusAtomic } from './update-worker.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_WORKER_SOURCE = path.join(__dirname, 'update-worker.mjs');
-const DEFAULT_REPO_SLUG = 'LiWithDream/agy-studio';
+const DEFAULT_REPO_SLUG = 'Famezyy/agy-studio';
 const RELEASE_TAG_RE = /^v(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?$/;
 const CHECK_CACHE_TTL_MS = 120 * 1000;
 const STALE_WORKER_MAX_AGE_MS = 10 * 60 * 1000;

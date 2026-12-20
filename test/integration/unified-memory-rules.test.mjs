@@ -255,7 +255,7 @@ test('Milestone HTTP handoff resolves Orchestrator families and latest direct pl
     ['gemini-pro-orchestrator-neon', 'gemini-4-neon-xhigh'],
     ['Orchestrator (Carbon)', 'gemini-4-carbon-xhigh'],
     ['gemini-pro-orchestrator-argon', 'gemini-4-argon-xhigh'],
-    ['Orchestrator (Hydrogen)', 'gemini-4-hydrogen-tiered-xhigh'],
+    ['Orchestrator (Helium)', 'gemini-helium-tiered-xhigh'],
     ['Orchestrator', 'gemini-4-neon-xhigh'],
   ]) await expectModel(label, expected);
 
@@ -265,20 +265,20 @@ test('Milestone HTTP handoff resolves Orchestrator families and latest direct pl
   const file = join(env.brainDir, cid, '.system_generated', 'logs', 'transcript_full.jsonl');
   const appendRow = row => fs.appendFileSync(file, JSON.stringify(row) + '\n');
   const planner = (model, tool_calls) => appendRow({ type: 'PLANNER_RESPONSE', model, ...(tool_calls ? { tool_calls } : {}) });
-  // Higher-tier executor (Hydrogen XHigh) & equal-tier executor (Hydrogen High) must NOT hijack Neon High planner.
+  // Higher-tier executor (Helium XHigh) & equal-tier executor (Helium High) must NOT hijack Neon High planner.
   planner('gemini-4-neon-high', [{ name: 'exit_plan_mode' }]);
   appendRow({ type: 'SYSTEM_MESSAGE', content: 'Plan mode is off: this turn runs on the execution model.' });
-  planner('gemini-4-hydrogen-tiered-xhigh');
-  planner('gemini-4-hydrogen-tiered-high');
+  planner('gemini-helium-tiered-xhigh');
+  planner('gemini-helium-tiered-high');
   planner('gemini-pro-orchestrator');
   await expectModel('gemini-pro-coordinator', 'gemini-4-neon-high');
   await expectModel('Orchestrator', 'gemini-4-neon-high');
   await expectModel('Orchestrator (Carbon)', 'gemini-4-carbon-xhigh');
   // Tool-call-only transitions (no SYSTEM_MESSAGE rows) must also advance phase to exec/plan.
   planner('gemini-4-neon-high', [{ name: 'exit_plan_mode' }]);
-  planner('gemini-4-hydrogen-tiered-xhigh');
+  planner('gemini-helium-tiered-xhigh');
   await expectModel('gemini-pro-coordinator', 'gemini-4-neon-high');
-  planner('gemini-4-hydrogen-tiered-xhigh', [{ name: 'enter_plan_mode' }]);
+  planner('gemini-helium-tiered-xhigh', [{ name: 'enter_plan_mode' }]);
   planner('gemini-4-argon-high', [{ name: 'exit_plan_mode' }]);
   planner('gemini-4-neon-xhigh');
   await expectModel('Orchestrator', 'gemini-4-argon-high');

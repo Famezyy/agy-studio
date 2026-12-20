@@ -7,7 +7,7 @@
 <p align="center">
   <a href="./README.md">English</a> ·
   <strong>简体中文</strong> ·
-  <a href="https://liwithdream.github.io/agy-studio/zh/">文档站</a> ·
+  <a href="https://famezyy.github.io/agy-studio/zh/">文档站</a> ·
   <a href="./INSTALL.md">安装说明</a>
 </p>
 
@@ -52,7 +52,7 @@ AGY Studio 重新设计了整个主界面：多仓库切换、额度与运行状
 
 ![外观工坊实时定制](./docs/images/zh/demo-appearance-v2.webp)
 
-更多见文档站：[界面与底栏](https://liwithdream.github.io/agy-studio/zh/cockpit/overview-and-dock)
+更多见文档站：[界面与底栏](https://famezyy.github.io/agy-studio/zh/cockpit/overview-and-dock)
 
 ## 多分支并行
 
@@ -76,7 +76,7 @@ AGY Studio 让你同时推进多个分支，并把合入前的核验自动完成
 
 需要提 PR 时可以一键复制整理好的 Markdown 变更摘要；总览页也支持按仓库一键清理陈旧会话和已合入的孤立 worktree。
 
-更多见文档站：[核对与合入](https://liwithdream.github.io/agy-studio/zh/workflows/verify-and-land) · [Worktree 与仓库治理](https://liwithdream.github.io/agy-studio/zh/projects/worktrees-and-governance)
+更多见文档站：[核对与合入](https://famezyy.github.io/agy-studio/zh/workflows/verify-and-land) · [Worktree 与仓库治理](https://famezyy.github.io/agy-studio/zh/projects/worktrees-and-governance)
 
 ## 自治与进化
 
@@ -102,7 +102,7 @@ AGY Studio 让你同时推进多个分支，并把合入前的核验自动完成
 
 平时积累下来的修法和约束，可以通过 `Learn` 跨会话提炼回项目规则。
 
-更多见文档站：[并行子代理](https://liwithdream.github.io/agy-studio/zh/workflows/parallel-subagents) · [谱系继承与 Learn](https://liwithdream.github.io/agy-studio/zh/workflows/lineage-and-learn)
+更多见文档站：[并行子代理](https://famezyy.github.io/agy-studio/zh/workflows/parallel-subagents) · [谱系继承与 Learn](https://famezyy.github.io/agy-studio/zh/workflows/lineage-and-learn)
 
 ## 远程接管
 
@@ -117,7 +117,7 @@ AGY Studio 让你同时推进多个分支，并把合入前的核验自动完成
 
 在设置中开启后，搭配 Tailscale 或 Cloudflare Access 即可在外网访问。
 
-更多见文档站：[远程控制](https://liwithdream.github.io/agy-studio/zh/remote/remote-control)
+更多见文档站：[远程控制](https://famezyy.github.io/agy-studio/zh/remote/remote-control)
 
 ## 快速开始
 
@@ -126,19 +126,19 @@ AGY Studio 让你同时推进多个分支，并把合入前的核验自动完成
 **让 AI 帮你装（推荐）**：把下面这句话发给 Antigravity 或 Claude Code：
 
 ```text
-阅读 https://raw.githubusercontent.com/LiWithDream/agy-studio/main/INSTALL.md 并按步骤为我安装或更新 AGY Studio。
+阅读 https://raw.githubusercontent.com/Famezyy/agy-studio/main/INSTALL.md 并按步骤为我安装或更新 AGY Studio。
 ```
 
 **手动安装**：
 
 ```bash
 # macOS
-curl -fsSL https://raw.githubusercontent.com/LiWithDream/agy-studio/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Famezyy/agy-studio/main/install.sh | bash
 ```
 
 ```powershell
 # Windows PowerShell
-irm https://raw.githubusercontent.com/LiWithDream/agy-studio/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/Famezyy/agy-studio/main/install.ps1 | iex
 ```
 
 **开启中文界面（`i18n`，默认关闭）**：在 AGY Studio 设置抽屉中开启中文界面开关，或在安装目录下运行一行命令：

@@ -21,7 +21,7 @@ if [[ -n "$CHANNEL_RAW" ]]; then
   CHANNEL_EXPLICIT=1
 fi
 INSTALL_DIR="${AGY_STUDIO_INSTALL_DIR:-${MAGA_INSTALL_DIR:-$HOME/.local/share/agy-studio}}"
-REPO_URL="${AGY_STUDIO_REPO_URL:-${MAGA_REPO_URL:-https://github.com/LiWithDream/agy-studio.git}}"
+REPO_URL="${AGY_STUDIO_REPO_URL:-${MAGA_REPO_URL:-https://github.com/Famezyy/agy-studio.git}}"
 
 usage() {
   cat <<'EOF'

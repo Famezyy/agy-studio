@@ -57,7 +57,7 @@ function buildRawSummary({ parentId, typeName, role }) {
 function createMinimalConvDb(dbPath, { stepIdx = 1, stepStatus = 3, toolName = '', cmd = '', startedAtSec = 0 } = {}) {
   const stepType = toolName === 'run_command' ? 12 : 15;
   const args = cmd ? { CommandLine: cmd } : {};
-  createMultiStepConvDb(dbPath, [{ idx: stepIdx, stepType, status: stepStatus, toolName, args, startedAtSec }], 'Gemini 4 Hydrogen (XHigh)');
+  createMultiStepConvDb(dbPath, [{ idx: stepIdx, stepType, status: stepStatus, toolName, args, startedAtSec }], 'Gemini Helium (XHigh)');
 }
 const createFooter = () => createSubagentFooterRuntime({
   motionThemes: () => ({ dotColorFor: () => '#4F46E5' }), shortenModelName: s => s, shortenEffortBadge: s => s, studioPrefs: { get: () => ({ subagentFooterEnabled: true, motionLevel: 'off' }), subscribe: () => () => {} }

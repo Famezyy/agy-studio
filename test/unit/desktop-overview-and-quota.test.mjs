@@ -470,9 +470,9 @@ test('[v3.1.4 · v2.34 Models i18n & Clean Titlebar] omits titlebar theme pill, 
     { label: 'Gemini 4 Carbon (Low)', modelId: 'gemini-4-carbon-low', value: 1438, disabled: false },
     { label: 'Gemini 4 Neon (High)', modelId: 'gemini-4-neon-high', value: 1532, disabled: false },
     { label: 'Gemini 4 Neon (XHigh)', modelId: 'gemini-4-neon-xhigh', value: 1535, disabled: false },
-    { label: 'Gemini 4 Hydrogen (Low)', modelId: 'gemini-4-hydrogen-low', value: 1527, disabled: false },
-    { label: 'Gemini 4 Hydrogen (High)', modelId: 'gemini-4-hydrogen-high', value: 1525, disabled: false },
-    { label: 'Gemini 4 Hydrogen (XHigh)', modelId: 'gemini-4-hydrogen-xhigh', value: 1528, disabled: false },
+    { label: 'Gemini Helium (Low)', modelId: 'gemini-helium-low', value: 1527, disabled: false },
+    { label: 'Gemini Helium (High)', modelId: 'gemini-helium-high', value: 1525, disabled: false },
+    { label: 'Gemini Helium (XHigh)', modelId: 'gemini-helium-xhigh', value: 1528, disabled: false },
     { label: 'Gemini 3.8 Flash (Low)', modelId: 'gemini-3.8-flash-low', value: 1320, disabled: false },
     { label: 'Gemini 3.8 Flash (High)', modelId: 'gemini-3.8-flash-high', value: 1318, disabled: false },
     { label: 'Orchestrator (Neon)', modelId: 'gemini-pro-orchestrator-neon', value: 1537, disabled: false }
@@ -506,7 +506,7 @@ test('[Mendel Whitelist · Orchestrator Executor BaseIds] exposes orchestrator-m
       mendelCalls++;
       return { experimentConfig: { experiments: [{
         keyString: 'orchestrator-model-roles',
-        payload: { case: 'string', value: JSON.stringify({ orchestrators: ['gemini-4-neon', 'gemini-4-carbon'], executors: ['gemini-4-hydrogen', 'claude-sonnet-5-5'] }) }
+        payload: { case: 'string', value: JSON.stringify({ orchestrators: ['gemini-4-neon', 'gemini-4-carbon'], executors: ['gemini-helium', 'claude-sonnet-5-5'] }) }
       }] } };
     }
   };
@@ -515,7 +515,7 @@ test('[Mendel Whitelist · Orchestrator Executor BaseIds] exposes orchestrator-m
   try {
     assert.ok(window.__agyStudio, '__agyStudio available'); assert.equal(window.__agyStudio.getExecutorBaseIds(), null);
     assert.equal(mendelCalls, 1, 'fetches official orchestrator-model-roles directly from root fiber lsClient'); await delay(30);
-    assert.deepStrictEqual(Array.from(window.__agyStudio.getExecutorBaseIds() || []), ['gemini-4-hydrogen', 'claude-sonnet-5-5']);
+    assert.deepStrictEqual(Array.from(window.__agyStudio.getExecutorBaseIds() || []), ['gemini-helium', 'claude-sonnet-5-5']);
     window.__agyStudio.dispose(); assert.equal(window.__agyStudio, null, 'clears __agyStudio on dispose');
   } finally { window.close(); }
 });

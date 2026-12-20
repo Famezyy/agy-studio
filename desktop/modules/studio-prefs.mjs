@@ -511,7 +511,7 @@ export function createStudioPrefsRuntime({ initialPrefs, defaultPrefs, effortEff
         return Boolean(lower && (execSet.has(lower) || execSet.has(lower.replace(execSuffixRe, ''))));
       }
       const hay = `${o.label || ''} ${o.modelId || ''}`;
-      return /\b(?:flash|sonnet|hydrogen|mini|haiku|oss)\b/i.test(hay) || (/\bneon\b/i.test(hay) && !/\b(?:xhigh|extra)\b/i.test(hay));
+      return /\b(?:flash|sonnet|helium|mini|haiku|oss)\b/i.test(hay) || (/\bneon\b/i.test(hay) && !/\b(?:xhigh|extra)\b/i.test(hay));
     };
 
     const sortGroupItemsAsc = (items) => {

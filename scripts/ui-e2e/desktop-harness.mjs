@@ -67,11 +67,11 @@ function buildUsageDays(profile) {
       ? [
           ['Gemini 4 Neon Experimental Long Horizon Ultra (XHigh)', 8_420_000],
           ['Claude Opus 5.5 Extended Reasoning Architecture Preview (High)', 6_180_000],
-          ['Gemini 4 Hydrogen Deep Research Multimodal Preview (XHigh)', 4_910_000],
+          ['Gemini Helium Deep Research Multimodal Preview (XHigh)', 4_910_000],
           ['Gemini 4 Carbon High-Throughput Audit Engine (High)', 3_440_000], ['GPT-6.2 Sol Cross-Family Backend Reviewer (High)', 2_380_000],
           ['Gemini 4 Argon Fast Synthesis Companion (Medium)', 1_650_000],
         ]
-      : [['Gemini 4 Neon (High)', 1_850_000], ['Gemini 4 Hydrogen (High)', 920_000], ['Claude Opus 5.5 (High)', 640_000]];
+      : [['Gemini 4 Neon (High)', 1_850_000], ['Gemini Helium (High)', 920_000], ['Claude Opus 5.5 (High)', 640_000]];
   return usageHistory(14, (ago) => {
     const scale = 0.55 + ((14 - ago) % 5) * 0.16;
     const models = specs.map(([name, base], idx) => {
@@ -548,7 +548,7 @@ if(modelBtn){
   const modelOptions=[
     ...variants('Gemini 4 Neon','gemini-4-neon',['Low','Medium','High','XHigh']),
     ...variants('Claude Opus 5.5','claude-opus-5-5',['Medium','High']),
-    ...variants('Gemini 4 Carbon','gemini-4-carbon',['High']),...variants('Gemini 4 Hydrogen','gemini-4-hydrogen',['High'])
+    ...variants('Gemini 4 Carbon','gemini-4-carbon',['High']),...variants('Gemini Helium','gemini-helium',['High'])
   ];
   const modelSelector={
     placement:'footer',conversationId:F.cid,selectedModel:modelOptions[2],modelOptions,

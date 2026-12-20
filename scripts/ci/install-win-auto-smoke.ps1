@@ -103,7 +103,7 @@ function Resolve-GitRepoUrl([string]$ExplicitUrl, [string]$RepoRoot) {
       $ErrorActionPreference = $prevEap
     }
   }
-  return 'https://github.com/LiWithDream/agy-studio.git'
+  return 'https://github.com/Famezyy/agy-studio.git'
 }
 
 function Resolve-RunnerScript([string]$RepoDir, [string]$FallbackScript) {

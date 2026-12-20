@@ -37,7 +37,7 @@ const HANDOFF_MODELS = new Map([
   ['neon', 'gemini-4-neon-xhigh'],
   ['carbon', 'gemini-4-carbon-xhigh'],
   ['argon', 'gemini-4-argon-xhigh'],
-  ['hydrogen', 'gemini-4-hydrogen-tiered-xhigh'],
+  ['helium', 'gemini-helium-tiered-xhigh'],
 ]);
 
 function resolveHandoffModel(model, entries = []) {

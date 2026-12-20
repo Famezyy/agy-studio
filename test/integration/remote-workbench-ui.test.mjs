@@ -378,7 +378,7 @@ test('Remote Desktop Parity: synced studioPrefs, elemental model capsule/picker 
     studioPrefsFile,
     JSON.stringify({
       customizeModelList: true, hiddenModels: ['Gemini 4 Argon', 'GPT-OSS 120B (Medium)'],
-      defaultTierByFamily: { 'Gemini 4 Carbon': 'high', 'Gemini 4 Neon': 'high', 'Gemini 4 Hydrogen': 'xhigh' }, showModelDots: true, hideDefaultEffort: true, showEffortBar: true,
+      defaultTierByFamily: { 'Gemini 4 Carbon': 'high', 'Gemini 4 Neon': 'high', 'Gemini Helium': 'xhigh' }, showModelDots: true, hideDefaultEffort: true, showEffortBar: true,
       hideThinkingProse: true
     }),
     'utf8'
@@ -387,7 +387,7 @@ test('Remote Desktop Parity: synced studioPrefs, elemental model capsule/picker 
   const prevDoc = Object.getOwnPropertyDescriptor(globalThis, 'document');
   try {
     const prefs = studioBridgeMod.readRemoteStudioPrefs({ studioPrefsFile }); equal(prefs.customizeModelList, true);
-    deepEqual(prefs.hiddenModels, ['Gemini 4 Argon', 'GPT-OSS 120B (Medium)']); equal(prefs.defaultTierByFamily['Gemini 4 Hydrogen'], 'xhigh'); equal(prefs.hideDefaultEffort, true);
+    deepEqual(prefs.hiddenModels, ['Gemini 4 Argon', 'GPT-OSS 120B (Medium)']); equal(prefs.defaultTierByFamily['Gemini Helium'], 'xhigh'); equal(prefs.hideDefaultEffort, true);
     equal(prefs.hideThinkingProse, true); Object.defineProperty(globalThis, 'document', { value: dom.window.document, configurable: true, writable: true });
     const doc = dom.window.document; const refs = { modelPopover: doc.createElement('div'), composerFooter: doc.createElement('div') };
     const catalog = {
@@ -402,10 +402,10 @@ test('Remote Desktop Parity: synced studioPrefs, elemental model capsule/picker 
         },
         { baseName: 'Gemini 4 Argon', group: 'primary', isOrchestrator: false, variants: [{ effort: 'High', displayEffort: 'High', label: 'Gemini 4 Argon (High)', value: 103 }] },
         {
-          baseName: 'Gemini 4 Hydrogen', group: 'primary', isOrchestrator: false,
+          baseName: 'Gemini Helium', group: 'primary', isOrchestrator: false,
           variants: [
-            { effort: 'High', displayEffort: 'High', label: 'Gemini 4 Hydrogen (High)', value: 104 },
-            { effort: 'Extra High', displayEffort: 'Extra High', label: 'Gemini 4 Hydrogen (Extra High)', value: 105 }
+            { effort: 'High', displayEffort: 'High', label: 'Gemini Helium (High)', value: 104 },
+            { effort: 'Extra High', displayEffort: 'Extra High', label: 'Gemini Helium (Extra High)', value: 105 }
           ]
         },
         { baseName: 'GPT-OSS 120B', group: 'other', isOrchestrator: false, variants: [{ effort: 'Medium', displayEffort: 'Medium', label: 'GPT-OSS 120B (Medium)', value: 106 }] },
@@ -427,9 +427,9 @@ test('Remote Desktop Parity: synced studioPrefs, elemental model capsule/picker 
     equal(capsule.style.getPropertyValue('--rc-model-accent'), '#e14d67'); check(query(capsule, '.rc-model-orch-icon'));
     equal(query(capsule, '.rc-model-name-short')?.textContent, '路由'); equal(query(capsule, '.rc-effort-short')?.textContent, 'Neon');
     const famButtons = Array.from(queryAll(refs.modelPopover, '.rc-model-fam-btn')); const famTexts = famButtons.map((b) => query(b, '.rc-model-fam-name')?.textContent);
-    equal(famTexts.includes('Gemini 4 Argon'), false); equal(famTexts.includes('GPT-OSS 120B'), false); check(famTexts.includes('Gemini 4 Hydrogen'));
+    equal(famTexts.includes('Gemini 4 Argon'), false); equal(famTexts.includes('GPT-OSS 120B'), false); check(famTexts.includes('Gemini Helium'));
     const revealBtn = query(refs.modelPopover, '.rc-model-hidden-toggle'); check(revealBtn && revealBtn.textContent.includes('(2)')); revealBtn.click();
-    equal(toggledHidden, true); const hydroBtn = famButtons.find((b) => query(b, '.rc-model-fam-name')?.textContent === 'Gemini 4 Hydrogen'); check(hydroBtn);
+    equal(toggledHidden, true); const hydroBtn = famButtons.find((b) => query(b, '.rc-model-fam-name')?.textContent === 'Gemini Helium'); check(hydroBtn);
     hydroBtn.click(); equal(picked?.model, 105);
     composerBarMod.renderComposerFooterBar(refs, {
       catalog: { ...catalog, selected: { baseName: 'Gemini 4 Carbon', effort: 'High', displayEffort: 'High', value: 101 } }, studioPrefs: prefs, modelPopoverOpen: false,

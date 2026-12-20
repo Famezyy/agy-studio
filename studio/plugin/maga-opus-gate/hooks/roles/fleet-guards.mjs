@@ -43,7 +43,7 @@ export function checkCreateConversationGuard(cmdLine) {
     return {
       decision: 'deny',
       reason:
-        '[MAGA Fleet · CreateConversation Guard] `"model": "pro"` silently routes to Hydrogen. ' +
+        '[MAGA Fleet · CreateConversation Guard] `"model": "pro"` silently routes to Helium. ' +
         `Pass explicit \`"model": "${DEFAULT_MAIN_SESSION_MODEL}"\` (or \`"flash"\` for lightweight automation).`,
     };
   }

@@ -330,7 +330,7 @@ test('install-manifest.mjs stays in sync with INSTALL.md, READMEs, and studio/cl
   for (const pattern of [/Method 2/, /Method 3/, /Never Self-Terminate Antigravity/i]) match(installDoc, pattern);
   equal(/STOP and do NOT attempt to execute/i.test(installDoc), false); match(installAgentStub, /INSTALL\.md/);
   for (const doc of [readmeEn, readmeZh]) {
-    for (const pattern of [/https:\/\/raw\.githubusercontent\.com\/LiWithDream\/agy-studio\/main\/INSTALL\.md/, /\[INSTALL\.md\]\(\.\/INSTALL\.md\)/,
+    for (const pattern of [/https:\/\/raw\.githubusercontent\.com\/Famezyy\/agy-studio\/main\/INSTALL\.md/, /\[INSTALL\.md\]\(\.\/INSTALL\.md\)/,
       /install\.sh/, /install\.ps1/]) match(doc, pattern);
   }
   match(readmeEn, /Paste This into Antigravity or Claude Code/); match(readmeZh, /把下面这句话发给 Antigravity 或 Claude Code/);

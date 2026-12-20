@@ -21,7 +21,7 @@ description: 按 Orchestrator 两阶段分工并行派发 `scout`、`runner`、`
 
 ### Orchestrator 两阶段切分
 
-- **Step-0 编排切分**。项目默认 Orchestrator（`XHigh->High`，`Gemini 4 Neon (XHigh)` 规划，`High` 执行）。独立会话用 `Gemini 4 Hydrogen (High)`，单文件小改可用 `Gemini 4 Neon (High)`。开局即选定，宿主忽略会话中途的更改。
+- **Step-0 编排切分**。项目默认 Orchestrator（`XHigh->High`，`Gemini 4 Neon (XHigh)` 规划，`High` 执行）。独立会话用 `Gemini Helium (High)`，单文件小改可用 `Gemini 4 Neon (High)`。开局即选定，宿主忽略会话中途的更改。
 - **规划阶段**。仅派只读 `scout` 探查代码、日志和文档，严禁派 `inherit` 角色 `worker` 或 `runner`。
 - **执行阶段**。`worker` 和 `runner` 直接继承当前执行器档位（如 `Gemini 4 Neon (High)`），禁止嵌套规划模式。
 - **质量验收**。`runner` 提供真实测试和环境证据，`scout` 仅核对客观来源，代码与架构交给跨模型审查（`codex_review`、`review-opus`）。高风险计划可显式写入 **Orchestrator 规划者复核** 检查点，交回保有缓存的规划者核验并直接回复。

@@ -29,7 +29,6 @@ const FALLBACK_PLANNER_OPTIONS = [
 ];
 
 const FALLBACK_DIRECT_OPTIONS = [
-  { value: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)' },
   { value: 'gemini-helium-high', label: 'Gemini Helium (High)' },
   { value: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },
   { value: 'gemini-4-neon-xhigh', label: 'Gemini 4 Neon (Extra)' },

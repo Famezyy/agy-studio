@@ -229,7 +229,7 @@ test('Pure-DOM Studio Settings Runtime navigates all L1/L2/L3 views cleanly with
     get: () => prefs, patch: p => { prefs = { ...prefs, ...p }; subs.forEach(fn => fn(prefs)); },
     getBaseState: () => ({ modules: { i18n: false, claudeUxProjects: true, claudeUxCodeFold: true }, cjkFontScale: '95' }),
     getModelCatalog: () => ({
-      executors: [{ value: 101, label: 'Gemini 4 Hydrogen (High)' }],
+      executors: [{ value: 101, label: 'Gemini Helium (High)' }],
       families: [{ name: 'Gemini 4 Neon', displayName: 'Gemini 4 Neon', isMultiTier: true, items: [{ tier: 'medium' }, { tier: 'high' }] }]
     }),
     discoverHostPrefStore: () => true, getHostPref: () => 101, getStepStreamMode: () => 'inline',

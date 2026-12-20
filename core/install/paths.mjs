@@ -48,7 +48,7 @@ export const AUTOSYNC_PLIST = path.join(HOME, 'Library', 'LaunchAgents', `${AUTO
 export const WIN_STOP_SIGNAL_FILE = path.join(STATE_DIR, 'daemon-stop.signal');
 export const WIN_DAEMON_META_FILE = path.join(STATE_DIR, 'win-daemon-meta.json');
 
-export const SELF_REPO = 'https://github.com/LiWithDream/agy-studio.git';
+export const SELF_REPO = 'https://github.com/Famezyy/agy-studio.git';
 export const USER_LAYER_FILES = ['custom.css', 'custom.js', 'i18n.override.json'];
 export const STUB_CONTENT = { 'custom.css': '/* user/custom.css */\n', 'custom.js': '/* user/custom.js */\n' };
 
