@@ -120,6 +120,22 @@ export function renderL2Chat(p = {}, base = {}, { studioPrefs, L, doc } = {}) {
       'Workspace panels',
       [
         renderSwitchRow(
+          'overviewShowEnvironment',
+          'studio',
+          L('概览工作环境卡片', 'Overview environment card'),
+          L('在右侧边栏显示当前工作区、Git 分支与目录路径', 'Shows workspace folder, Git branch and path in the Overview panel'),
+          p?.overviewShowEnvironment !== false,
+          doc
+        ),
+        renderSwitchRow(
+          'overviewShowContext',
+          'studio',
+          L('概览上下文卡片', 'Overview context card'),
+          L('在右侧边栏显示上下文占用、缓存命中率与快捷压缩', 'Shows context usage, cache hit rate and quick compact in the Overview panel'),
+          p?.overviewShowContext !== false,
+          doc
+        ),
+        renderSwitchRow(
           'overviewUsageEnabled',
           'studio',
           L('概览用量卡片', 'Overview usage card'),

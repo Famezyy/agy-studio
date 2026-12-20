@@ -763,14 +763,14 @@ test('tri-pool quota: replaces Claude / GPT with Claude and integrates official 
     assert.match(pop.innerHTML, /#10A37F|rgb\(16,\s*163,\s*127\)/i); assert.match(pop.innerHTML, /width:\s*20(?:\.0)?%/);
     assert.match(pop.innerHTML, /width:\s*35(?:\.0)?%/); ovEn.renderOverviewPanel(true);
     const ovEl = dom.window.document.getElementById('ag-claude-ov-sections'); const boxes = [...ovEl.querySelectorAll('.ag-ov-quota-box')];
-    assert.equal(boxes.length, 4, 'renders GPT (Plus) 5h/Weekly + Gemini 5h + Claude 5h as core pools');
-    assert.match(boxes[0].querySelector('.ag-ov-qtitle')?.textContent || '', /^GPT \(Plus\) · 5h$/);
-    assert.match(boxes[0].querySelector('.ag-ov-qpct')?.textContent || '', /20% used/);
-    assert.match(boxes[1].querySelector('.ag-ov-qtitle')?.textContent || '', /^GPT \(Plus\) · Weekly$/);
-    assert.match(boxes[1].querySelector('.ag-ov-qpct')?.textContent || '', /35% used/);
-    assert.match(boxes[0].querySelectorAll('.ag-ov-seg')[0]?.style.background || '', /#10A37F|rgb\(16,\s*163,\s*127\)/i);
+    assert.equal(boxes.length, 2, 'excludes GPT (Plus) from Antigravity card while keeping Gemini 5h + Claude 5h');
+    assert.equal((ovEl.textContent || '').includes('GPT (Plus)'), false, 'Antigravity card omits GPT quota display');
+    assert.match(boxes[0].querySelector('.ag-ov-qtitle')?.textContent || '', /^Gemini · 5h$/);
+    assert.match(boxes[0].querySelector('.ag-ov-qpct')?.textContent || '', /10% used/);
+    assert.match(boxes[1].querySelector('.ag-ov-qtitle')?.textContent || '', /^Claude · 5h$/);
+    assert.match(boxes[1].querySelector('.ag-ov-qpct')?.textContent || '', /30% used/);
     dom.window.document.documentElement.setAttribute('data-agy-quota-display', 'remaining'); mqEn.renderQuotaPopoverBody();
-    ovEn.renderOverviewPanel(true); assert.match(pop.innerHTML, /80% left/); assert.match(ovEl.innerHTML, /80% left/);
+    ovEn.renderOverviewPanel(true); assert.match(pop.innerHTML, /80% left/); assert.match(ovEl.innerHTML, /90% left/);
     const lastSaved = savedPayloads[savedPayloads.length - 1]; assert.ok(lastSaved); assert.equal(lastSaved.claude.fiveHourRemainingPct, 70);
     assert.equal(lastSaved.gemini.fiveHourRemainingPct, 90); assert.equal(lastSaved.codex.fiveHourRemainingPct, 80);
     assert.equal(lastSaved.codex.weeklyRemainingPct, 65); assert.equal(lastSaved.codexPlanType, 'plus');
@@ -898,6 +898,92 @@ test('Settings executor summary matches unknown saved model IDs and renderL2Mode
     const selectedZh = hostZh.querySelector('select[data-ms-host="orchestratorExecutorModel"] option[value="9999"]');
     assert.equal(selectedZh?.textContent, '模型 #9999');
   } finally {
+    dom.window.close();
+  }
+});
+
+test('Overview sidebar supports drag-and-drop card reordering and Customize Sections toggles for Environment & Context', async t => {
+  assert.equal(DEFAULT_STUDIO_PREFS.overviewShowEnvironment, true);
+  assert.equal(DEFAULT_STUDIO_PREFS.overviewShowContext, true);
+  assert.equal(sanitizeStudioPrefs({ overviewShowEnvironment: false, overviewShowContext: false }).overviewShowEnvironment, false);
+  assert.equal(sanitizeStudioPrefs({ overviewShowEnvironment: false, overviewShowContext: false }).overviewShowContext, false);
+  assert.equal(sanitizeStudioPrefs({ overviewShowEnvironment: 'invalid' }).overviewShowEnvironment, true);
+
+  const dom = new JSDOM(`<!doctype html><html><body>
+    <aside data-testid="overview-panel">
+      <div><span>概览</span><button type="button" data-testid="overview-panel-customize-trigger">自定义</button></div>
+      <div class="overflow-y-auto"></div>
+    </aside>
+    <div data-radix-popper-content-wrapper>
+      <div role="dialog" id="customize-pop">
+        <div>自定义显示模块</div>
+        <button type="button">产物</button>
+      </div>
+    </div>
+  </body></html>`, { url: 'http://localhost/' });
+  quotaDom(t, dom);
+  const doc = dom.window.document;
+  const rt = createCustomRuntime({ modules: { i18n: true, claudeUxContextRing: true, claudeUxOverviewPanel: true } });
+  const studioPrefs = createStudioPrefsRuntime({ initialPrefs: DEFAULT_STUDIO_PREFS });
+  rt.studioPrefs = studioPrefs;
+  const mq = createMetricsQuotaModule(rt);
+  const ov = createOverviewPanelModule(rt, mq);
+  try {
+    ov.syncOverviewPanel(true);
+    const sec = doc.getElementById('ag-claude-ov-sections');
+    assert.ok(sec, 'overview sections mounted');
+    const cardOrder = () => [...sec.querySelectorAll(':scope > [data-ov-card]')].map(el => el.getAttribute('data-ov-card'));
+    assert.deepEqual(cardOrder(), ['environment', 'context', 'quota', 'connectors']);
+
+    // Drag context card above environment card
+    const envCard = sec.querySelector('[data-ov-card="environment"]');
+    const ctxCard = sec.querySelector('[data-ov-card="context"]');
+    assert.equal(ctxCard.getAttribute('draggable'), 'true');
+    envCard.getBoundingClientRect = () => ({ top: 100, height: 80, bottom: 180, left: 0, right: 200, width: 200 });
+    const dragStartEv = new dom.window.Event('dragstart', { bubbles: true, cancelable: true });
+    ctxCard.dispatchEvent(dragStartEv);
+    const dragOverEv = new dom.window.Event('dragover', { bubbles: true, cancelable: true });
+    dragOverEv.clientY = 110;
+    envCard.dispatchEvent(dragOverEv);
+    assert.equal(envCard.getAttribute('data-ov-drop'), 'before');
+    const dropEv = new dom.window.Event('drop', { bubbles: true, cancelable: true });
+    envCard.dispatchEvent(dropEv);
+    assert.deepEqual(cardOrder(), ['context', 'environment', 'quota', 'connectors']);
+    assert.deepEqual(JSON.parse(dom.window.localStorage.getItem('ag_claude_ov_order_v1')), ['context', 'environment', 'quota', 'usage', 'connectors']);
+
+    // Order survives re-render
+    ov.renderOverviewPanel(true);
+    assert.deepEqual(cardOrder(), ['context', 'environment', 'quota', 'connectors']);
+
+    // Customize Sections popover includes toggles for 工作环境 and 上下文
+    const envToggle = doc.querySelector('#customize-pop [data-ag-ov-vis-toggle="environment"]');
+    const ctxToggle = doc.querySelector('#customize-pop [data-ag-ov-vis-toggle="context"]');
+    assert.ok(envToggle && ctxToggle, 'injected toggles in Customize Sections popover');
+    assert.equal(envToggle.getAttribute('aria-checked'), 'true');
+    assert.equal(ctxToggle.getAttribute('aria-checked'), 'true');
+    assert.match(envToggle.textContent || '', /工作环境/);
+    assert.match(ctxToggle.textContent || '', /上下文/);
+
+    // Toggle off Environment and Context
+    envToggle.click();
+    assert.equal(studioPrefs.get().overviewShowEnvironment, false);
+    assert.equal(sec.querySelector('[data-ov-card="environment"]'), null);
+    assert.equal(doc.querySelector('#customize-pop [data-ag-ov-vis-toggle="environment"]').getAttribute('aria-checked'), 'false');
+
+    ctxToggle.click();
+    assert.equal(studioPrefs.get().overviewShowContext, false);
+    assert.equal(sec.querySelector('[data-ov-card="context"]'), null);
+    assert.deepEqual(cardOrder(), ['quota', 'connectors']);
+
+    // Settings view also reflects overviewShowEnvironment & overviewShowContext switches
+    const settingsHost = doc.createElement('div');
+    settingsHost.appendChild(renderL2Chat(studioPrefs.get(), { modules: { claudeUxContextRing: true } }, { studioPrefs, L: zh => zh, doc }));
+    assert.ok(settingsHost.querySelector('[data-ms-key="overviewShowEnvironment"]'));
+    assert.ok(settingsHost.querySelector('[data-ms-key="overviewShowContext"]'));
+  } finally {
+    ov.dispose();
+    mq.dispose();
+    studioPrefs.dispose?.();
     dom.window.close();
   }
 });

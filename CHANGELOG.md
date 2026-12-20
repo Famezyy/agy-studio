@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.8.3] - 2026-12-20
+
+UX enhancement release for the right **Overview** sidebar: adds drag-and-drop card reordering with persistence, removes GPT/Codex quota pools from the `Antigravity` quota card, and adds **Environment** (`工作环境`) and **Context** (`上下文`) visibility toggles to both Antigravity's native **Customize Sections** (`自定义显示模块`) popover and AGY Studio Settings.
+
+### Added
+- **[desktop] Right Overview sidebar drag-and-drop card reordering & Customize Sections toggles (`desktop/modules/{overview-layout,overview-panel,overview-usage,settings/views-chat}.mjs`, `desktop/entry.mjs`, `studio/shared/prefs-schema.mjs`, `studio/styles/overview-panel.css`, `test/unit/desktop-overview-and-quota.test.mjs`)**: Extracted `overview-layout.mjs` so all collapsible Overview cards (`environment`, `context`, `quota`, `usage`, `connectors`) support drag-and-drop reordering persisted in `localStorage` (`ag_claude_ov_order_v1`) with drop-position indicators; added `overviewShowEnvironment` and `overviewShowContext` preferences wired into Settings -> Chat & Interface -> Workspace panels and injected in-place Pure-DOM switches into Antigravity's native **Customize Sections** (`自定义显示模块`) popover.
+
+### Changed
+- **[desktop] Exclude GPT/Codex quota pools from Overview `Antigravity` card (`desktop/modules/overview-panel.mjs`, `test/unit/desktop-overview-and-quota.test.mjs`)**: Filtered `codex` / `GPT (...)` quota pools out of the right sidebar's `Antigravity` quota card while retaining Gemini and Claude pools and preserving Codex quota telemetry in the composer popover and daemon sync.
+
 ## [2.8.2] - 2026-12-20
 
 Feature release adding an **OpenAI-compatible API reviewer** to the Cross-Review Gate (`maga-opus-gate`), usable both as a standalone reviewer and as the non-UI code reviewer inside **Route automatically (`split`)**, with local-only `0600` API key storage and built-in connectivity testing.

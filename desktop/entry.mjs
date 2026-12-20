@@ -148,7 +148,7 @@ function registerFeatures(rt, desktop, setCodexJobsNotifier, setAutomationNotifi
   const offPrefsSync = studioPrefs.subscribe((_, reason) => {
     if (reason === 'base-module' || reason === 'reset-all' || reason === 'import' || reason === 'daemon-hydrate') {
       kernel.markDirty(['all'], true);
-    } else if (reason === 'patch') { kernel.markDirty(['sidebar', 'stream', 'prefs'], false); }
+    } else if (reason === 'patch') { kernel.markDirty(['sidebar', 'stream', 'prefs', 'overview'], false); }
   });
   return () => {
     setCodexJobsNotifier?.(null);

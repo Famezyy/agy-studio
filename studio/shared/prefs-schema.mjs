@@ -214,6 +214,8 @@ export const DEFAULT_STUDIO_PREFS = Object.freeze({
   autoFoldEvidence: true,
   resumeBannerEnabled: true,
   // Workspace & Panels
+  overviewShowEnvironment: true,
+  overviewShowContext: true,
   overviewUsageEnabled: true,
   overviewUsageDefaultPeriod: 'day',
   quotaDisplayMode: 'used',
@@ -701,6 +703,8 @@ export function sanitizeStudioPrefs(raw, defaults = DEFAULT_STUDIO_PREFS) {
     quarantineEosLeaks: boolOr('quarantineEosLeaks', def.quarantineEosLeaks !== false),
     autoFoldEvidence: boolOr('autoFoldEvidence', def.autoFoldEvidence !== false),
     resumeBannerEnabled,
+    overviewShowEnvironment: boolOr('overviewShowEnvironment', def.overviewShowEnvironment !== false),
+    overviewShowContext: boolOr('overviewShowContext', def.overviewShowContext !== false),
     overviewUsageEnabled: boolOr('overviewUsageEnabled', def.overviewUsageEnabled),
     overviewUsageDefaultPeriod: enumOr('overviewUsageDefaultPeriod', def.overviewUsageDefaultPeriod),
     quotaDisplayMode: enumOr('quotaDisplayMode', def.quotaDisplayMode ?? 'used'),

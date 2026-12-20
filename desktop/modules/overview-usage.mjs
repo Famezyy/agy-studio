@@ -3,7 +3,7 @@
  * Slim stacked bars (14d / 12w / 12m), floating hover tooltip, and incremental SQLite usage stats.
  */
 import { elementById, findOne, EVENT_OVERVIEW_RENDERED, UI_AG_CLAUDE_OV_SECTIONS, UI_AG_OV_CARD, UI_AG_OV_SPINNING } from '../core/dom.mjs';
-import { isZhUi, L, hasWindow } from '../core/env.mjs';
+import { isZhUi, L, hasWindow, loadJson } from '../core/env.mjs';
 import { anchorOverviewCard, bindWindowEvent, isOverviewPanelOpen, rpcReady } from '../core/ui-helpers.mjs';
 import { desktopRpc } from '../../studio/shared/rpc-client.mjs';
 import {
@@ -83,6 +83,8 @@ export function createOverviewUsageRuntime({ motionThemes, studioPrefs } = {}) {
     cardEl = createUsageSection(CARD_ID, UI_AG_OV_CARD, {
       onInteract: applyInteraction, tooltip, getRenderCtx: () => lastRenderCtx,
     }, true);
+    cardEl.setAttribute('data-ov-card', 'usage');
+    cardEl.setAttribute('draggable', 'true');
     renderCard();
     return cardEl;
   }
@@ -115,7 +117,25 @@ export function createOverviewUsageRuntime({ motionThemes, studioPrefs } = {}) {
 
   function anchorCardInSections(sections) {
     if (!sections) return;
-    anchorOverviewCard(sections, ensureCardElement(), findOne(sections, ':scope > [data-ov-card="quota"]'));
+    const el = ensureCardElement();
+    const rawOrder = loadJson('ag_claude_ov_order_v1');
+    if (Array.isArray(rawOrder) && rawOrder.includes('usage')) {
+      const idx = rawOrder.indexOf('usage');
+      let nextSibling = null;
+      for (let i = idx + 1; i < rawOrder.length; i++) {
+        const candidate = findOne(sections, `:scope > [data-ov-card="${rawOrder[i]}"]`);
+        if (candidate && candidate !== el) { nextSibling = candidate; break; }
+      }
+      if (nextSibling) {
+        if (el.parentElement !== sections || el.nextElementSibling !== nextSibling) {
+          sections.insertBefore(el, nextSibling);
+        }
+      } else if (el.parentElement !== sections || sections.lastElementChild !== el) {
+        sections.appendChild(el);
+      }
+      return;
+    }
+    anchorOverviewCard(sections, el, findOne(sections, ':scope > [data-ov-card="quota"]'));
   }
 
   const offOverviewRendered = bindWindowEvent(EVENT_OVERVIEW_RENDERED, () => {

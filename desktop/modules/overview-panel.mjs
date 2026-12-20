@@ -5,12 +5,13 @@ import {
   ATTR_AG_I18N_IGNORE, ATTR_ARIA_HIDDEN, ATTR_STATE, EVENT_OVERVIEW_RENDERED,
   SEL_BUTTON_MODEL_SELECTOR_TRIGGER, SEL_OVERVIEW_PANEL, UI_AG_CLAUDE_OV_SECTIONS, UI_AG_OV_QUICK_BAR,
   UI_AG_OV_CARD, UI_AG_OV_CARD_BODY, UI_AG_OV_CARD_HDR, UI_AG_OV_HDR_TOGGLE, UI_AG_OV_MUTED_AG_OV_TABULAR,
-  UI_AG_OV_SPINNING, setChildren, strokeSvg, renderIcon,
+  UI_AG_OV_SPINNING, strokeSvg, renderIcon,
 } from '../core/dom.mjs';
 import { loadJson, saveJson, asList, asText, isArray, isCallable, isFiniteNumber, isString, lowerText, trimText, isRecord, summariesOf, summaryGet } from '../core/env.mjs';
 import { rpcReady } from '../core/ui-helpers.mjs';
 import { isRemoteCascadeId, toSafeTokenCount } from '../../studio/shared/context-limit.mjs';
 import { createOverviewQuickBar } from './overview-quick-bar.mjs';
+import { createOverviewLayoutController } from './overview-layout.mjs';
 import { contextMessage, quotaLabels, sortBuckets } from './quota-popover.mjs';
 import { desktopRpc } from '../../studio/shared/rpc-client.mjs';
 import { createDomKit } from '../../studio/shared/dom-kit.mjs';
@@ -45,6 +46,7 @@ export function createOverviewPanelModule(rt, metricsQuota) {
     openCurationChatInProject: (...args) => rt.projects?.openCurationChatInProject?.(...args),
   });
 
+  const layout = createOverviewLayoutController(rt, { onLayoutChange: () => renderOverviewPanel(true) });
   const OV_COLLAPSE_STORAGE_KEY = 'ag_claude_ov_collapse_v2';
   const OV_DEFAULT_OPEN = {
     environment: true, context: true, quota: true, otherPools: true, connectors: false,
@@ -89,11 +91,17 @@ export function createOverviewPanelModule(rt, metricsQuota) {
     return 'var(--ag-ov-blue, #2F75C3)';
   }
 
+  function isGptQuotaGroup(group) {
+    if (!isRecord(group)) return false;
+    if (group.source === 'codex') return true;
+    const dn = trimText(group.displayName);
+    return /^gpt(?:\s*\(|$)|\bcodex\b/i.test(dn) && !/claude/i.test(dn);
+  }
+
   function isCoreQuotaPool(groupOrName) {
     const g = isRecord(groupOrName) ? groupOrName : null;
-    if (g?.source === 'codex') return true;
     const dn = String(g ? g.displayName : groupOrName || '').trim();
-    return ( /^gemini(?:\s+models?)?$/i.test(dn) || /claude|opus|sonnet/i.test(dn) || /^gpt(?:\s*\(|$)|\bcodex\b/i.test(dn) );
+    return /^gemini(?:\s+models?)?$/i.test(dn) || /claude|opus|sonnet/i.test(dn);
   }
 
   function localizeQuotaWindowTag(rawWin, fallbackName = '') {
@@ -298,8 +306,12 @@ export function createOverviewPanelModule(rt, metricsQuota) {
       rtState.wasOvPaneGenerating = paneRunning;
     } else { rtState.wasOvPaneGenerating = paneRunning; }
     const { preUsed, limitLabel, summaryLabel, summaryPct } = extractCompactLabels(rtState.latestCtxState, curCid);
-    const groups = rtState.cachedQuotaGroups || [], curModelLabel = readOverviewModelLabel();
+    const groups = (rtState.cachedQuotaGroups || []).filter((g) => !isGptQuotaGroup(g));
+    const curModelLabel = readOverviewModelLabel();
     const ovPrimaryIdx = groups.length > 0 ? detectDefaultGroupIndex(groups) : 0;
+    const showEnv = layout.isCardVisible('environment');
+    const showCtx = layout.isCardVisible('context');
+    const orderSig = layout.getOrderSig();
     const minuteBucket = Math.floor(Date.now() / 60000), langKey = FEAT.i18n ? 'zh' : 'en';
     const git = snap?.workspace?.git ? snap.workspace.git : null;
     const isWt = Boolean(snap?.workspace?.isWorktree);
@@ -309,7 +321,7 @@ export function createOverviewPanelModule(rt, metricsQuota) {
     const gitBranch = isString(git?.branch) ? git.branch : '';
     const dirName = ws.project?.name || (snap?.workspace?.name) || '';
     const envSig = [
-      langKey, ovCollapseState.environment ? 1 : 0, FEAT.projects ? 1 : 0, FILE_MANAGER_EN || '',
+      langKey, showEnv ? 1 : 0, ovCollapseState.environment ? 1 : 0, FEAT.projects ? 1 : 0, FILE_MANAGER_EN || '',
       ws.dirPath || '', ws.project?.id || '', ws.project?.dirPath || '', dirName, effectiveDir, isWt ? 1 : 0, gitBranch, gitAdded, gitDeleted, gitChangedFiles,
     ].join('|');
 
@@ -363,7 +375,7 @@ export function createOverviewPanelModule(rt, metricsQuota) {
     const sessionCacheLine = stats ? `${L('· 累计', '· avg')} ${sessionCacheText}` : '—';
     const outputSplitText = stats ? `${L('思考', 'Think')} ${fmtOvTokens(stats.totalThink)} · ${L('正文', 'Resp')} ${fmtOvTokens(stats.totalResp)}` : '';
     const turnsCallsText = stats ? `${safeTurns} ${L('轮', 'turns')} · ${safeCalls} ${L('次调用', 'calls')}` : '';
-    const ctxStructSig = `${langKey}|${ovCollapseState.context ? 1 : 0}|${hasCtx ? 1 : 0}|${breakdown ? 1 : 0}|${compactStatus}|${paneRunning ? 1 : 0}|${topRatioText ? 1 : 0}`;
+    const ctxStructSig = `${langKey}|${showCtx ? 1 : 0}|${ovCollapseState.context ? 1 : 0}|${hasCtx ? 1 : 0}|${breakdown ? 1 : 0}|${compactStatus}|${paneRunning ? 1 : 0}|${topRatioText ? 1 : 0}`;
     const ctxLiveSig = `${topPctText}|${topPctLevel}|${topRatioText}|${cachedBarWStr}|${uncachedBarWStr}|${cachedValText}|${cachedPctStr}|${uncachedValText}|${uncachedPctStr}|${freeValText}|${freePctStr}|${lastCacheText}|${sessionCacheText}|${outputSplitText}|${turnsCallsText}|${readyUrgent}`;
     const quotaDisplayMode = isCallable(getQuotaDisplayMode) ? getQuotaDisplayMode() : 'used';
     const isRemainingMode = quotaDisplayMode === 'remaining';
@@ -390,7 +402,7 @@ export function createOverviewPanelModule(rt, metricsQuota) {
       skillsData.total, skillsData.items.slice(0, 12).map((s) => `${s.name || ''}:${s.path || ''}`).join(','),
       agentsData.total, agentsData.items.map((a) => `${a.name || ''}:${a.path || ''}`).join(','), connList.length, shownConns.map((c) => c.name || c.id || '').join(','),
     ].join('|');
-    const renderSig = `${curCid}||${envSig}||${ctxStructSig}||${ctxLiveSig}||${quotaSig}||${connSig}`;
+    const renderSig = `${curCid}||${orderSig}||${envSig}||${ctxStructSig}||${ctxLiveSig}||${quotaSig}||${connSig}`;
     if (!force && sectionsEl === lastOverviewSectionsEl && lastCardSigs && readAttr(sectionsEl, ATTR_RENDER_SIG) === renderSig) return;
     writeAttr(sectionsEl, ATTR_RENDER_SIG, renderSig);
     const doc = sectionsEl.ownerDocument || document;
@@ -412,7 +424,7 @@ export function createOverviewPanelModule(rt, metricsQuota) {
               classSpan(kh, 'ag-ov-row-title', null, dirName)),
             classSpan(kh, 'ag-ov-mono-muted', null, shortDir))
         : classDiv(kh, 'ag-ov-empty-inline ag-ov-env-pad', null, L('未绑定项目目录', 'No workspace folder bound'));
-      return kh('section', { className: UI_AG_OV_CARD, 'data-ov-card': 'environment' },
+      return kh('section', { className: UI_AG_OV_CARD, 'data-ov-card': 'environment', draggable: 'true' },
         classDiv(kh, UI_AG_OV_CARD_HDR, null,
           actionButton(kh, { className: UI_AG_OV_HDR_TOGGLE, 'data-ag-ov-collapse': 'environment' }, buildOvChevronSvg(ovCollapseState.environment, doc), kh('span', null, L('工作环境', 'Environment'))),
           classDiv(kh, 'ag-ov-hdr-actions', null,
@@ -441,7 +453,7 @@ export function createOverviewPanelModule(rt, metricsQuota) {
         classDiv(kh, 'ag-ov-bd-row', null,
           classSpan(kh, 'ag-ov-bd-lbl', null, kh('i', { className: `ag-ov-dot ${dotCls}` }), kh('span', muted ? { className: UI_AG_OV_MUTED } : null, lbl)),
           classSpan(kh, muted ? 'ag-ov-bd-vals ag-ov-muted' : 'ag-ov-bd-vals', null, kh('span', { 'data-ov-field': valKey }, val), kh('span', { className: muted ? 'ag-ov-pct-w' : 'ag-ov-muted ag-ov-pct-w', 'data-ov-field': pctKey }, `${pct}%`)));
-      return kh('section', { className: UI_AG_OV_CARD, 'data-ov-card': 'context' },
+      return kh('section', { className: UI_AG_OV_CARD, 'data-ov-card': 'context', draggable: 'true' },
         classDiv(kh, UI_AG_OV_CARD_HDR, null,
           actionButton(kh, { className: UI_AG_OV_HDR_TOGGLE, 'data-ag-ov-collapse': 'context' }, buildOvChevronSvg(ovCollapseState.context, doc), kh('span', null, L('上下文', 'Context'))),
           classDiv(kh, 'ag-ov-ctx-hdr-meta', null,
@@ -554,7 +566,7 @@ export function createOverviewPanelModule(rt, metricsQuota) {
           : null;
         quotaInnerNodes = [...primaryNodes, otherEl];
       }
-      return kh('section', { className: UI_AG_OV_CARD, 'data-ov-card': 'quota' },
+      return kh('section', { className: UI_AG_OV_CARD, 'data-ov-card': 'quota', draggable: 'true' },
         classDiv(kh, UI_AG_OV_CARD_HDR, null,
           actionButton(kh, { className: UI_AG_OV_HDR_TOGGLE, 'data-ag-ov-collapse': 'quota' }, buildOvChevronSvg(ovCollapseState.quota, doc), kh('span', null, 'Antigravity'), tierDisplay && classSpan(kh, 'ag-ov-tier-pill', null, tierDisplay)),
           classDiv(kh, 'ag-ov-hdr-actions', null,
@@ -569,7 +581,7 @@ export function createOverviewPanelModule(rt, metricsQuota) {
         actionButton(kh, { className: 'ag-ov-inv-toggle', 'data-ag-ov-collapse': key },
           classSpan(kh, UI_AG_OV_ROW_LEFT, null, buildOvChevronSvg(ovCollapseState[key], doc), kh('span', null, label)),
           classSpan(kh, UI_AG_OV_MUTED_AG_OV_TABULAR, null, String(count)));
-      return kh('section', { className: UI_AG_OV_CARD, 'data-ov-card': 'connectors' },
+      return kh('section', { className: UI_AG_OV_CARD, 'data-ov-card': 'connectors', draggable: 'true' },
         classDiv(kh, UI_AG_OV_CARD_HDR, null,
           actionButton(kh, { className: UI_AG_OV_HDR_TOGGLE, 'data-ag-ov-collapse': 'connectors' }, buildOvChevronSvg(ovCollapseState.connectors, doc), kh('span', null, L('连接器与能力', 'Connectors & Skills'))),
           classSpan(kh, UI_AG_OV_MUTED_AG_OV_TABULAR, null, L(`${connList.length} MCP · ${skillsData.total} 技能`, `${connList.length} MCP · ${skillsData.total} Skills`))),
@@ -606,17 +618,43 @@ export function createOverviewPanelModule(rt, metricsQuota) {
     const existingEnv = findCard('environment'), existingCtx = findCard('context');
     const existingQuota = findCard('quota'), existingConn = findCard('connectors');
     const nextCardSigs = { envSig, ctxStructSig, ctxLiveSig, quotaSig, connSig };
+    const prev = sectionsEl === lastOverviewSectionsEl ? lastCardSigs : null;
     let dispatchedRender = false;
-    if (!existingEnv || !existingCtx || !existingQuota || !existingConn) {
-      setChildren(sectionsEl, buildEnvCard(), buildCtxCard(), buildQuotaCard(), buildConnCard());
+    if (!showEnv) {
+      if (existingEnv) { existingEnv.remove(); dispatchedRender = true; }
+    } else if (!existingEnv) {
+      appendNode(sectionsEl, buildEnvCard());
       dispatchedRender = true;
-    } else {
-      const prev = sectionsEl === lastOverviewSectionsEl ? lastCardSigs : null;
-      if (!prev || envSig !== prev.envSig) { existingEnv.replaceWith(buildEnvCard()); dispatchedRender = true; }
-      if (!prev || ctxStructSig !== prev.ctxStructSig) { existingCtx.replaceWith(buildCtxCard()); dispatchedRender = true; } else if (ctxLiveSig !== prev.ctxLiveSig || force) { patchCtxCardInPlace(existingCtx); }
-      if (!prev || quotaSig !== prev.quotaSig) { existingQuota.replaceWith(buildQuotaCard()); dispatchedRender = true; }
-      if (!prev || connSig !== prev.connSig) { existingConn.replaceWith(buildConnCard()); dispatchedRender = true; }
+    } else if (!prev || envSig !== prev.envSig) {
+      existingEnv.replaceWith(buildEnvCard());
+      dispatchedRender = true;
     }
+    if (!showCtx) {
+      if (existingCtx) { existingCtx.remove(); dispatchedRender = true; }
+    } else if (!existingCtx) {
+      appendNode(sectionsEl, buildCtxCard());
+      dispatchedRender = true;
+    } else if (!prev || ctxStructSig !== prev.ctxStructSig) {
+      existingCtx.replaceWith(buildCtxCard());
+      dispatchedRender = true;
+    } else if (ctxLiveSig !== prev.ctxLiveSig || force) {
+      patchCtxCardInPlace(existingCtx);
+    }
+    if (!existingQuota) {
+      appendNode(sectionsEl, buildQuotaCard());
+      dispatchedRender = true;
+    } else if (!prev || quotaSig !== prev.quotaSig) {
+      existingQuota.replaceWith(buildQuotaCard());
+      dispatchedRender = true;
+    }
+    if (!existingConn) {
+      appendNode(sectionsEl, buildConnCard());
+      dispatchedRender = true;
+    } else if (!prev || connSig !== prev.connSig) {
+      existingConn.replaceWith(buildConnCard());
+      dispatchedRender = true;
+    }
+    layout.applyCardOrder(sectionsEl);
     lastOverviewSectionsEl = sectionsEl;
     lastCardSigs = nextCardSigs;
     if (dispatchedRender && isCallable(window.dispatchEvent) && typeof CustomEvent === 'function') {
@@ -689,6 +727,7 @@ export function createOverviewPanelModule(rt, metricsQuota) {
     if (!sectionsEl) {
       sectionsEl = newElement('div', { id: UI_AG_CLAUDE_OV_SECTIONS, [ATTR_AG_I18N_IGNORE]: '1' });
       bindEvent(sectionsEl, 'click', onOverviewSectionsClick);
+      layout.bindSectionsDrag(sectionsEl);
     }
     if (scrollBody.lastElementChild !== sectionsEl) appendNode(scrollBody, sectionsEl);
     quickBar.sync(scrollBody, sectionsEl, getActiveCascadeId(), force);
@@ -699,10 +738,12 @@ export function createOverviewPanelModule(rt, metricsQuota) {
       if (discoverQuotaService(false)) fetchQuotaSummary(true);
     }
     renderOverviewPanel(force);
+    layout.syncCustomizePopover();
   }
 
   function teardownOverviewPanel() {
     quickBar.teardown();
+    layout.teardown();
     stopOverviewMinuteTicker();
     if (ovQuotaSpinTimer) { cancelLater(ovQuotaSpinTimer); ovQuotaSpinTimer = 0; }
     ovRefreshSpinUntil = 0;
@@ -723,6 +764,7 @@ export function createOverviewPanelModule(rt, metricsQuota) {
     unbindEvent(window, 'focus', onQuotaVisibilityOrFocus);
     unbindEvent(document, 'visibilitychange', onQuotaVisibilityOrFocus);
     teardownOverviewPanel();
+    layout.dispose();
     quickBar.dispose();
   }
 
