@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.8.5] - 2026-12-20
+
+Patch release fixing checkmark alignment, hover highlight, and checked/unchecked text color parity for **Environment** (`工作环境`) and **Context** (`上下文`) inside the Overview **Customize Sections** (`自定义显示模块`) popover.
+
+### Fixed
+- **[desktop] Overview Customize Sections hover highlight & checked-state color parity (`desktop/modules/overview-layout.mjs`, `studio/styles/overview-panel.css`)**: Locked left-label / right-checkmark layout, cloned the native checkmark SVG, stripped conflicting host focus/color utility classes, and wired explicit `:hover` background and `[aria-checked]` foreground/muted colors so checked items stay bright when focus moves and unchecked items match native muted gray.
+
 ## [2.8.4] - 2026-12-20
 
 UI polish release integrating **Environment** (`工作环境`) and **Context** (`上下文`) toggles natively into Antigravity's **Customize Sections** (`自定义显示模块`) checkbox list.

@@ -205,44 +205,64 @@ export function createOverviewLayoutController(rt, { onLayoutChange }) {
 
     const nativeItems = Array.from(popover.querySelectorAll('button, [role="menuitemcheckbox"], [role="option"], [role="checkbox"]'))
       .filter((el) => !el.hasAttribute('data-ag-ov-vis-toggle'));
-    const sampleNative = nativeItems[0] || null;
+    const checkedSample = nativeItems.find((el) => Boolean(el.querySelector?.('svg'))) || null;
+    const sampleNative = checkedSample || nativeItems[0] || null;
     const hostList = sampleNative?.parentElement || popover;
-    const checkOnRight = Boolean(
-      sampleNative &&
-      (sampleNative.lastElementChild?.tagName?.toLowerCase() === 'svg' || sampleNative.lastElementChild?.querySelector?.('svg')) &&
-      !(sampleNative.firstElementChild?.tagName?.toLowerCase() === 'svg' || sampleNative.firstElementChild?.querySelector?.('svg'))
-    );
-    const baseCls = sampleNative?.className && typeof sampleNative.className === 'string'
-      ? `${sampleNative.className} ag-ov-customize-item`
-      : 'ag-ov-customize-item';
+    const isFontSizeCls = (c) => /^text-(?:xs|sm|base|lg|xl|\[\d)/.test(c);
+    const cleanedNativeCls = String(sampleNative?.className || '')
+      .split(/\s+/)
+      .filter((c) => {
+        if (!c) return false;
+        if (/^(?:flex-row-reverse|justify-(?:end|center)|opacity-\d+)$/.test(c)) return false;
+        if (/^(?:(?:hover|focus|focus-visible|active|data-\[[^\]]+\]):)?(?:bg-|text-)/.test(c)) {
+          return isFontSizeCls(c);
+        }
+        return true;
+      })
+      .join(' ');
+    const baseCls = cleanedNativeCls ? `${cleanedNativeCls} ag-ov-customize-item` : 'ag-ov-customize-item is-fallback';
     const doc = popover.ownerDocument || document;
     const { h: kh } = createDomKit(doc);
 
-    const makeCheckIcon = () =>
-      strokeSvg(14, ['M3 8.2l3.2 3.2L13 4.6'], { class: 'ag-ov-customize-check', 'stroke-width': '2' }, '0 0 16 16', doc);
+    const nativeCheckSvg = checkedSample?.querySelector?.('svg') || null;
+    const makeCheckIcon = () => {
+      if (nativeCheckSvg && typeof nativeCheckSvg.cloneNode === 'function') {
+        const cloned = nativeCheckSvg.cloneNode(true);
+        cloned.classList?.add?.('ag-ov-customize-check');
+        return cloned;
+      }
+      return strokeSvg(14, ['M3 8.2l3.2 3.2L13 4.6'], { class: 'ag-ov-customize-check', 'stroke-width': '1.5' }, '0 0 16 16', doc);
+    };
 
     const upsertRow = (existingBtn, key, label, checked) => {
       if (existingBtn) {
+        if (existingBtn.className !== baseCls) existingBtn.className = baseCls;
         writeAttr(existingBtn, 'aria-checked', checked ? 'true' : 'false');
         writeAttr(existingBtn, 'data-state', checked ? 'checked' : 'unchecked');
         writeAttr(existingBtn, ATTR_RENDER_SIG, sig);
         const lbl = findOne(existingBtn, '.ag-ov-customize-lbl');
         if (lbl && lbl.textContent !== label) lbl.textContent = label;
+        const cw = findOne(existingBtn, '.ag-ov-customize-check-wrap');
+        if (cw) cw.style.visibility = checked ? 'visible' : 'hidden';
         return existingBtn;
       }
       const lblEl = kh('span', { className: 'ag-ov-customize-lbl' }, label);
-      const checkWrap = kh('span', { className: 'ag-ov-customize-check-wrap', 'aria-hidden': 'true' }, makeCheckIcon());
+      const checkWrap = kh('span', {
+        className: 'ag-ov-customize-check-wrap',
+        'aria-hidden': 'true',
+        style: { visibility: checked ? 'visible' : 'hidden' },
+      }, makeCheckIcon());
       const btn = kh('button', {
         type: 'button',
         role: 'menuitemcheckbox',
-        className: checkOnRight ? `${baseCls} is-check-right` : baseCls,
+        className: baseCls,
         'aria-checked': checked ? 'true' : 'false',
         'data-state': checked ? 'checked' : 'unchecked',
         'data-ag-ov-vis-toggle': key,
         'data-maga-own': '1',
         [ATTR_AG_I18N_IGNORE]: '1',
         [ATTR_RENDER_SIG]: sig,
-      }, ...(checkOnRight ? [lblEl, checkWrap] : [checkWrap, lblEl]));
+      }, lblEl, checkWrap);
       bindEvent(btn, 'click', (e) => {
         stopEvent(e);
         setCardVisible(key, !isCardVisible(key));
